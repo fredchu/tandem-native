@@ -42,7 +42,8 @@ enum Space {
 
 extension SyncStatus {
     func line(_ items: [LibraryItem], free: Int64? = nil) -> String {
-        if let free, free < Space.tight { return "手機空間快滿了，只剩 \(free.formatted(.byteCount(style: .file)))。新的文章可能存不進來" }
+        // 連不上時本來就存不進新文章，先說連不上
+        if let free, free < Space.tight, trouble.isEmpty { return "手機空間快滿了，只剩 \(free.formatted(.byteCount(style: .file)))。新的文章可能存不進來" }
         if case .texts = phase {
             let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
             if done * 10 < auto.count * 9 { return "正在把書櫃搬進手機 \(done)／\(auto.count)" }

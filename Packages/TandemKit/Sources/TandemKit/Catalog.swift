@@ -6,22 +6,36 @@ struct Position: Codable, Equatable, Sendable {
   var off: Int?, ctx: String?, cue: Int?, sec: Double?, frac: Double?, all: Double?
   var at: Int64
 }
-struct Catalog: Decodable {
-  private struct Row: Decodable {
-    struct Key: Decodable { let id: String }
-    let entry: Entry?, id: String?
-    init(from decoder: Decoder) throws {
-      entry = try? Entry(from: decoder)
-      id = try? Key(from: decoder).id
-    }
-  }
-  private enum Keys: CodingKey { case items }
-  let items: [Entry], rejected: Set<String>
+extension Position {
   init(from decoder: Decoder) throws {
-    let rows = try decoder.container(keyedBy: Keys.self).decode([Row].self, forKey: .items)
-    items = rows.compactMap(\.entry)
-    rejected = Set(rows.filter { $0.entry == nil }.compactMap(\.id))
-    if rows.contains(where: { $0.id == nil }) { throw HTTPFailure(code: 422) }
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    ch = try c.given(.ch) ?? 0
+    guard ch >= 0, let time = c.whole(.at) else { throw ReaderError.unreadable }
+    at = time
+    off = c.whole(.off).map(Int.init)
+    cue = c.whole(.cue).map(Int.init)
+    ctx = c.maybe(String.self, .ctx)
+    sec = c.seconds(.sec)
+    frac = c.share(.frac)
+    all = c.share(.all)
+  }
+}
+struct Catalog: Decodable {
+  private enum Keys: CodingKey { case items }
+  let items: [Entry]
+  let rejected: Set<String>  // 知道是哪一項，但內容看不懂
+  let nameless: Int  // 連代號都看不懂的項數
+  let unreadable: Int
+  init(from decoder: Decoder) throws {
+    let rows = try decoder.container(keyedBy: Keys.self).decode(Rows<Entry>.self, forKey: .items)
+    func usable(_ id: String) -> Bool { id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil }
+    var seen = Set<String>()
+    items = rows.good.filter { usable($0.id) && seen.insert($0.id).inserted }
+    let names = rows.bad.compactMap { $0 }.filter(usable)
+    rejected = Set(names).subtracting(seen)
+    let strange = rows.good.count { !usable($0.id) }
+    nameless = rows.bad.count - names.count + strange
+    unreadable = rows.bad.count + strange
   }
 }
 struct Entry: Codable, Sendable, Equatable {
@@ -31,6 +45,34 @@ struct Entry: Codable, Sendable, Equatable {
   var audio: Audio?, bilingual: Bool?, imageBook: Bool?, simplified: Bool?, chapters: Int?
   var progress: Position?
   var addedAt: Date { Date(timeIntervalSince1970: added / 1000) }
+}
+// 代號、種類、標題、來源缺一不可；其餘看不懂就只丟那一格。
+extension Entry {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    kind = try c.decode(ItemKind.self, forKey: .kind)
+    title = try c.decode(String.self, forKey: .title)
+    source = try c.decode(String.self, forKey: .source)
+    author = c.maybe(String.self, .author)
+    added = c.maybe(Double.self, .added).flatMap { $0.magnitude < 8.64e15 ? $0 : nil } ?? 0
+    no = c.count(.no)
+    category = c.maybe(String.self, .category)
+    published = c.maybe(PubDate.self, .published)
+    pubSort = c.maybe(String.self, .pubSort)
+    audio = c.maybe(Audio.self, .audio)
+    bilingual = c.maybe(Bool.self, .bilingual)
+    imageBook = c.maybe(Bool.self, .imageBook)
+    simplified = c.maybe(Bool.self, .simplified)
+    chapters = c.count(.chapters)
+    progress = c.maybe(Position.self, .progress)
+  }
+}
+extension Entry.Audio {
+  // 有聲音但長度看不懂：當作零，不可以變成沒有聲音。
+  init(from decoder: Decoder) throws {
+    duration = try decoder.container(keyedBy: CodingKeys.self).seconds(.duration) ?? 0
+  }
 }
 
 struct Record: Codable, Sendable, Equatable {

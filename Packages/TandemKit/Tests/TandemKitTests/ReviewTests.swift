@@ -113,6 +113,7 @@ actor Server {
         "styles": ["/api/css/\(id)/same.css"],
       ])
     case "css": return Data("p{color:inherit}".utf8)
+    case "file": return Data("字型".utf8)
     case "marks": return Data("[]".utf8)
     case "img": return image
     case "progress":
@@ -296,6 +297,7 @@ actor Server {
   @Test func fillUpdatesShelfInBatches() async {
     let s = store()
     await server.set(ids: (0..<60).map { "n\($0)" })
+    let began = ContinuousClock.now
     await s.refresh()
     var changes = 0
     var last = s.items
@@ -306,7 +308,9 @@ actor Server {
         changes += 1
       }
     }
-    #expect((1...6).contains(changes), "變了 \(changes) 次")
+    // 規則是最多半秒更新一次。電腦忙時存得久，次數跟著多，所以照花掉的時間算，頭尾各多給一次。
+    let most = Int((ContinuousClock.now - began) / .milliseconds(500)) + 2
+    #expect((1...most).contains(changes), "變了 \(changes) 次，最多 \(most) 次")
     await s.settle()
     #expect(s.items.allSatisfy { $0.text == .complete && $0.images == .complete })
   }

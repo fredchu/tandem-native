@@ -25,6 +25,7 @@ final class Playback {
     private(set) var scrub: Double?
     private(set) var returnPoint: Double?
     private var from = 0.0
+    @ObservationIgnored private var forgetting: Task<Void, Never>?
 
     #if DEBUG
     var staged: Phase? // 測試外觀用，按播放就清掉
@@ -101,9 +102,14 @@ final class Playback {
         engine.seek(t)
         scrub = nil
         returnPoint = abs(t - from) > 1 ? from : nil
+        // 只放六秒。畫面收起來也照算，之後再打開才不會又冒出來
+        forgetting?.cancel()
+        forgetting = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.returnPoint = nil }
+        }
     }
     func goBack() { if let p = returnPoint { seek(p) } }
-    func forgetReturn() { returnPoint = nil }
 
     var sleepWords: String? { sleepWords(at: .now) }
     func sleepWords(at now: Date) -> String? {

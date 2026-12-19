@@ -142,4 +142,24 @@ nonisolated final class StatesTests: XCTestCase {
         XCTAssertFalse(app.buttons["有網路時幫我存"].exists, "空間滿了，有網路也存不進來")
         XCTAssertTrue(app.buttons["再試一次"].isHittable)
     }
+
+    // 有幾項解不開：設定頁要說得出來，也要說原本的還在；平常看不到這一段
+    @MainActor func testUnreadableItemsInSettings() {
+        launch(nil, ["-demo", "-unreadable"])
+        app.buttons["設定"].tap()
+        // 一行的名稱與數字，系統有時合成一個元件，所以只看有沒有包含這幾個字、在不在畫面裡
+        func find(_ part: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", part, part)).firstMatch }
+        func seen(_ part: String) -> Bool { let e = find(part); return e.exists && app.windows.firstMatch.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) }
+        for _ in 0..<6 where !seen("原本存好的都還在") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
+        shot("stateUnreadable")
+        XCTAssertTrue(find("看不懂的").exists, app.debugDescription)
+        XCTAssertTrue(find("3 項").exists, app.debugDescription)
+        XCTAssertTrue(seen("原本存好的都還在"), app.debugDescription)
+        app.terminate()
+        launch(nil, ["-demo"])
+        app.buttons["設定"].tap()
+        for _ in 0..<6 where !seen("版本") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
+        XCTAssertTrue(seen("版本"), app.debugDescription)
+        XCTAssertFalse(find("看不懂的").exists)
+    }
 }

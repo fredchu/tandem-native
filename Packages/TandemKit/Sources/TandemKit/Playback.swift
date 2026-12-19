@@ -94,8 +94,10 @@ public final class PlaybackController {
   /// 回答 `conflict`。跟閱讀畫面問的是同一件事，答一次兩邊都結案。
   public func resolve(_ choice: ConflictChoice) {
     guard let store, let itemID else { return }
-    if let session = store.readers[itemID]?.session { return session.resolve(choice) }
+    // 那一章的文字還沒存時，聲音不必等它：聲音先過去，閱讀畫面自己會說明那一章在不在。
+    if let session = store.readers[itemID]?.session, choice == .here || !session.lacksRemote { return session.resolve(choice) }
     store.choose(itemID, choice)
+    if choice == .there { tellReader(force: true) }
     Task { await store.flush() }
   }
 
@@ -430,12 +432,8 @@ public final class PlaybackController {
   }
   private func record() {
     sampled = (elapsed, .now)
-    guard let store, let old = itemID else { return }
-    let id = store.currentID(for: old)  // 聽到一半換版，記到新的那一項
-    if id != old {
-      itemID = id
-      remember()
-    }
+    moveOn()
+    guard let store, let id = itemID else { return }
     let here = store.records[id]?.local, cue = cue(at: elapsed)
     var p = Position(ch: cue?.chapter ?? here?.ch ?? 0, at: Int64(Date().timeIntervalSince1970 * 1000))
     p.cue = cue?.id
@@ -443,6 +441,15 @@ public final class PlaybackController {
     if duration > 0 { p.all = min(1, elapsed / duration) }
     if let cue, here?.cue == cue.id { (p.off, p.ctx, p.frac) = (here?.off, here?.ctx, here?.frac) }
     store.read(id, p)
+  }
+  /// 手上這一項在伺服器換了新版：改認新的編號，畫面才找得到它。聲音照舊，不打斷。
+  func moveOn() {
+    guard let store, let old = itemID else { return }
+    let id = store.currentID(for: old)
+    guard id != old else { return }
+    itemID = id
+    remember()
+    if let row = store.records[id] { refresh(row) }
   }
   private func push(every seconds: Double = 0) {
     guard let store, Date.now.timeIntervalSince(pushed) >= seconds else { return }
@@ -467,7 +474,7 @@ public final class PlaybackController {
   // ---------- 跟讀 ----------
   // 閱讀畫面開著同一項時，告訴它唸到哪一句。句子或播放狀態變了才說。
   func tellReader(force: Bool = false, again: Bool = false) {
-    guard let itemID, let session = store?.readers[itemID]?.session, !lines.isEmpty else { return }
+    guard let itemID, let session = store?.session(of: itemID), !lines.isEmpty else { return }
     let now = (cue: cue(at: elapsed)?.id, playing: isPlaying)
     guard force || again || now != told else { return }
     told = now
@@ -561,6 +568,10 @@ extension LibraryStore {
     let root = env.root
     guard let sound = await Task.detached(operation: { Sound(book, root: root) }).value else { throw .missing }
     return sound
+  }
+  // 開著這一項的閱讀畫面。聽到一半換版時，開著的可能還是舊版。
+  func session(of id: String) -> ReaderSession? {
+    readers[id]?.session ?? readers.first { $0.value.session != nil && currentID(for: $0.key) == id }?.value.session
   }
   // 這台沒記過位置時，開播前先問一下伺服器聽到哪，最多等一秒半。記過的就先播，有更新的再問使用者。
   func newest(_ id: String) async {

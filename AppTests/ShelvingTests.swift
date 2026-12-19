@@ -137,6 +137,13 @@ import Testing
         #expect(s.line(shelf(40, of: 100)) == "")
         s.link = .serverError
         #expect(s.line([]).contains("伺服器"))
+        // 空間快滿時，連不上的原因仍要看得到
+        for link in [SyncStatus.Link.offline, .unauthorized, .serverError] {
+            s.link = link
+            #expect(s.line([], free: 300_000_000) == s.trouble)
+        }
+        s.link = .online
+        #expect(s.line([], free: 300_000_000).contains("空間快滿"))
     }
 
     @Test func coverSpeaksStateAndProgress() {

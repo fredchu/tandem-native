@@ -33,6 +33,30 @@ for i in range(int(os.environ.get('COUNT',30))):
     if i == 1:
         text += '![外站](https://example.invalid/test.jpg)\n'
     (books / f'article{i}.md').write_text(text)
+# GAPS=1：書裡指到不存在的檔，一本缺一種。
+if os.environ.get('GAPS'):
+    from zipfile import ZipFile
+    gaps = root / 'gaps'
+    gaps.mkdir(exist_ok=True)
+    for kind in ('字型', '樣式', '圖片', '書封', '章節'):
+        plain = root / 'plain.epub'
+        demo['epub'](plain, '缺' + kind, demo['SCENES'])
+        with ZipFile(plain) as old, ZipFile(gaps / (kind + '.epub'), 'w') as new:
+            for info in old.infolist():
+                text = old.read(info).decode()
+                if kind == '章節' and info.filename == 'c1.xhtml':
+                    continue
+                if kind == '字型':
+                    text = text.replace('</head>', '<style>@font-face{font-family:x;src:url(gone.ttf)} p{font-family:x}</style></head>')
+                if kind == '樣式':
+                    text = text.replace('</head>', '<link rel="stylesheet" href="gone.css"/></head>')
+                if kind == '圖片':
+                    text = text.replace('<body>', '<body><img src="gone.png"/>')
+                if kind == '書封':
+                    text = text.replace('</metadata>', '<meta name="cover" content="cov"/></metadata>').replace('<manifest>', '<manifest><item id="cov" href="gone.jpg" media-type="image/jpeg" properties="cover-image"/>')
+                new.writestr(info, text.encode())
 sources = [dict(type=t,path=str(books),label=label) for t,label in [('epub','書庫'),('md','晨讀'),('audio','朗讀')]]
 sources.append(dict(type='epub',path=str(pod),label='Podcast'))
+if os.environ.get('GAPS'):
+    sources.append(dict(type='epub',path=str(root / 'gaps'),label='缺檔'))
 (root / 'demo.yaml').write_text(json.dumps(dict(sources=sources),ensure_ascii=False))

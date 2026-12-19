@@ -2,9 +2,11 @@ import {typography} from './typography'
 import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
+import {missing} from './api'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
+let gone=-1  // 一打開就停在沒有本文的那一章：給一頁說明，別章照樣翻得到
 let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
@@ -111,7 +113,11 @@ async function openAt(n:number,pos:any){
     if(!await book.show(n)||!root.isConnected)return false
   }catch(error:any){
     if(mine!==turn)return false
-    if(book.ch<0||!root.childElementCount)throw error
+    if(book.ch<0||!root.childElementCount){
+      if(error?.status!==410||gone===n)throw error
+      gone=n
+      return openAt(n,pos)
+    }
     loading=false
     absent(n,error?.status===410,()=>void jump(n,pos))
     return false
@@ -174,7 +180,8 @@ function apply(style:any){
   async start(item:Item,marks:any[],pos:any,style?:any){
     loading=true
     if(style)apply(style)
-    book=new Book(item,host,root,document.querySelector('#styles')!)
+    gone=-1
+    book=new Book(item,host,root,document.querySelector('#styles')!,null,n=>n===gone?missing:`/api/doc/${item.id}/${n}`)
     book.marks=marks
     if(item.settings?.s2t??item.simplified)book.s2t=await getS2T()
     await book.loadCues()

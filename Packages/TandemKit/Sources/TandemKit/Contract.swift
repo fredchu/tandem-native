@@ -66,6 +66,7 @@ public struct SyncStatus: Equatable, Sendable {
     public var lastSuccess: Date?
     public var pendingWrites = 0
     public var deadWrites = 0
+    public var unreadableItems = 0 // 這次書單裡，整項解不開、被跳過的有幾項
     public init() {}
 }
 

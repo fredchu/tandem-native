@@ -123,6 +123,7 @@ struct NowPlaying: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.dismiss) private var dismiss
     @State private var showsChapters = false
+    @State private var now = Date.now // 睡眠定時還剩幾分，每過一分鐘換一次
 
     var body: some View {
         if let item = store.items.first(where: { $0.id == playback.itemID }) {
@@ -144,6 +145,16 @@ struct NowPlaying: View {
             .accessibilityAction(.escape) { dismiss() }
             .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette) }
             .modifier(AsksSoundConflict(where: !showsChapters, always: true))
+            // 暫停時畫面不會自己重畫，要有人每分鐘叫一次
+            .task(id: playback.sleep) {
+                now = .now
+                while case let .at(end) = playback.sleep, !Task.isCancelled {
+                    let left = end.timeIntervalSinceNow
+                    guard left > 0 else { break }
+                    try? await Task.sleep(for: .seconds(left.truncatingRemainder(dividingBy: 60) + 0.1))
+                    now = .now
+                }
+            }
         }
     }
 
@@ -190,9 +201,9 @@ struct NowPlaying: View {
         let sleep = Menu { SleepChoices() } label: {
             HStack(spacing: 4) {
                 Image(systemName: playback.sleep == nil ? "moon" : "moon.fill")
-                if let w = playback.sleepWords { Text(w).font(.footnote.weight(.semibold)).lineLimit(1) }
+                if let w = playback.sleepWords(at: now) { Text(w).font(.footnote.weight(.semibold)).lineLimit(1) }
             }.frame(maxWidth: .infinity, minHeight: 44)
-        }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords ?? "關")
+        }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords(at: now) ?? "關")
         // 系統的按鍵圖示會撐滿整格，所以圖示自己放，透明的系統按鍵蓋在上面接手指
         let route = Image(systemName: "airplay.audio").accessibilityHidden(true)
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -312,7 +323,6 @@ private struct TimeBar: View {
             } else if let p = playback.returnPoint {
                 Button("回到剛才的位置 \(Playback.clock(p))", systemImage: "arrow.uturn.backward") { playback.goBack() }
                     .font(.footnote.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 6)
-                    .task(id: p) { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { playback.forgetReturn() } }
             }
             HStack(spacing: 10) {
                 Reel(fill: playback.fraction, size: 26)
@@ -347,6 +357,7 @@ private struct Transport: View {
     @Environment(Playback.self) private var playback
     @State private var taps = 0
     @State private var held = false
+    @GestureState private var touching = false
     var body: some View {
         HStack(spacing: 36) {
             skip("倒轉 15 秒", "gobackward.15", -15, chapter: -1, "上一章")
@@ -357,6 +368,10 @@ private struct Transport: View {
             skip("快轉 30 秒", "goforward.30", 30, chapter: 1, "下一章")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        // 按住跳章後滑開才放手，按鍵不會收到「按一下」，這裡要自己清掉，不然下一次點會沒反應
+        .onChange(of: touching) { _, on in
+            if !on { Task { try? await Task.sleep(for: .milliseconds(100)); held = false } }
+        }
     }
 
     private func skip(_ name: String, _ icon: String, _ d: Double, chapter: Int, _ chapterName: String) -> some View {
@@ -366,6 +381,7 @@ private struct Transport: View {
             playback.skip(d)
         } label: { Image(systemName: icon).font(.system(size: 30)).frame(width: 60, height: 60).contentShape(.rect) }
             .buttonStyle(.plain)
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($touching) { _, on, _ in on = true })
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in held = true; taps += 1; playback.step(chapter: chapter) })
             .accessibilityLabel(name).accessibilityIdentifier("player.skip\(Int(d))")
             .accessibilityAction(named: chapterName) { playback.step(chapter: chapter) }

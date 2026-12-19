@@ -36,7 +36,7 @@ targets:
   AppUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [{ path: AppUITests, excludes: ["*.sh"] }]
+    sources: [{ path: AppUITests, excludes: ["*.sh", "*.mjs"] }]
     dependencies: [{ target: TandemNative }]
     settings: { base: { GENERATE_INFOPLIST_FILE: YES } }
 schemes:

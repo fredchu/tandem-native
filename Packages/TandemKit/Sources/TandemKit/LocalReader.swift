@@ -83,7 +83,7 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
   private func missingChapter(_ url: URL) -> Int? {
     let parts = url.pathComponents
     guard url.scheme == "tandem", url.host == "local", parts.count == 5,
-      parts[1] == "api", parts[2] == "doc", let n = Int(parts[4]), content.rest?.contains(n) == true
+      parts[1] == "api", parts[2] == "doc", let n = Int(parts[4]), content.rest?.contains(n) == true || content.lost?.contains(n) == true
     else { return nil }
     return n
   }

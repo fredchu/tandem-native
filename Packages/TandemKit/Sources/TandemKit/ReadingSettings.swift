@@ -87,9 +87,7 @@ extension LibraryStore {
       do {
         // PUT 會整份取代。先讀最新值，保留其他用戶端的欄位。
         let data = try await fetch(path)
-        guard var body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-          throw Trouble.server
-        }
+        var body = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any] ?? [:]
         guard annotations.settings.values[id] == value else { continue }
         body["s2t"] = value
         try await put(path, JSONSerialization.data(withJSONObject: body))
