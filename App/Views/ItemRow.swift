@@ -96,7 +96,6 @@ extension View {
 private struct TapeTitle: ViewModifier {
     let title: String
     @State private var safe = 0.0
-    @State private var edge = 0.0 // 系統把導覽列左邊第一個元件放在哪裡
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
@@ -106,10 +105,11 @@ private struct TapeTitle: ViewModifier {
                 if safe > 0 {
                     ToolbarItem(placement: .topBarLeading) {
                         Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize()
-                            .frame(minWidth: 44, alignment: .leading) // 不到 44 點時系統會置中，跟下面量位置的互相牽動，永遠排不完
                             .accessibilityAddTraits(.isHeader)
-                            .padding(.leading, max(0, safe + 16 - edge))
-                            .onGeometryChange(for: Double.self) { $0.frame(in: .global).minX } action: { edge = $0 }
+                            // 只移動繪製位置，導覽列排版用的寬度保持不變。
+                            .visualEffect { [left = safe + 16] effect, geometry in
+                                effect.offset(x: left - geometry.frame(in: .global).minX)
+                            }
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }

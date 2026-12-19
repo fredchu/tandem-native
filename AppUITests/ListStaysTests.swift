@@ -104,6 +104,7 @@ nonisolated final class ListStaysTests: XCTestCase {
         let server = try FakeLibrary(); defer { server.stop() }
         launch(server)
         defer { XCUIDevice.shared.orientation = .portrait }
+        shot("listPortrait")
         for (side, name) in [(UIDeviceOrientation.landscapeLeft, "listLandscapeLeft"), (.landscapeRight, "listLandscapeRight")] {
             XCUIDevice.shared.orientation = side
             sleep(2)
@@ -133,6 +134,7 @@ nonisolated final class ListStaysTests: XCTestCase {
             let f = app.windows.firstMatch.frame
             XCTAssertGreaterThan(f.width, f.height, "畫面沒有轉過去")
             shot("booksLandscape")
+            XCTAssertEqual(app.navigationBars.staticTexts["書"].frame.minX, app.scrollViews["groupStrip"].frame.minX, accuracy: 1)
             XCTAssertGreaterThan(app.navigationBars.staticTexts["書"].frame.minX, 60) // 讓開瀏海
             XCTAssertTrue(app.tabBars.buttons["文章"].isHittable)
         }
