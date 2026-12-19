@@ -230,7 +230,9 @@ public final class ReaderSession {
   private func save() {
     guard moved, let position, let store else { return }
     moved = false
+    guard !store.playback.owns(id) else { return }  // 正在播，進度由播放器寫
     store.read(id, position)
+    store.playback.follow(id, position)
   }
 
   // 這一項的資料變了：新的衝突、補到的圖。
@@ -328,15 +330,10 @@ extension LibraryStore {
         book = await load(id, root: env.root)
       }
     }
-    guard let row = records[id], let book else {
+    guard records[id] != nil, let book else {
       throw records[id]?.text == .failed ? .unreadable : .notOnDevice
     }
-    // 另一台比較新就先問，不自動跳。
-    if row.conflict == nil, let here = row.local, let there = row.entry.progress,
-      there.at > (row.baseAt ?? here.at), !there.samePlace(here)
-    {
-      update(id) { $0.conflict = there }
-    }
+    askIfNewer(id)
     guard let row = records[id] else { throw .missing }
     let session = ReaderSession(store: self, root: env.root, row: row, item: row.item, book: book)
     let recheck = !fresh && (wifi || row.entry.kind == .md)
@@ -355,7 +352,7 @@ extension LibraryStore {
     return session
   }
 
-  private func load(_ id: String, root: URL) async -> ReaderSession.Book? {
+  func load(_ id: String, root: URL) async -> ReaderSession.Book? {
     guard let content = records[id]?.bundle else { return nil }
     return await Task.detached {
       guard content.valid(root: root), let file = content.url("/api/item/" + id, root: root),
@@ -369,6 +366,13 @@ extension LibraryStore {
     }.value
   }
 
+  // 另一台比較新就先問，不自動跳。
+  func askIfNewer(_ id: String) {
+    guard let row = records[id], row.conflict == nil, let here = row.local, let there = row.entry.progress,
+      there.at > (row.baseAt ?? here.at), !there.samePlace(here)
+    else { return }
+    update(id) { $0.conflict = there }
+  }
   // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
   func read(_ id: String, _ position: Position) {
     update(id) { row in

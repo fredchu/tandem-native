@@ -36,11 +36,15 @@ public final class LibraryStore {
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
-  public init(environment: TandemEnvironment) {
-    playback = PlaybackController()
+  public convenience init(environment: TandemEnvironment) {
+    self.init(environment: environment, player: nil)
+  }
+  init(environment: TandemEnvironment, player: (any SoundPlayer)?) {
+    playback = PlaybackController(player: player)
     env = environment
     put = { path, body in _ = try await Transport.send(environment, path, body) }
     fetch = { try await Transport.send(environment, $0) }
+    playback.store = self
   }
   private init(
     items: [LibraryItem], status: SyncStatus,
@@ -153,6 +157,7 @@ public final class LibraryStore {
     status.lastSuccess = try db.read("sync")
     publish(rows)
     isLoaded = true
+    playback.restore()
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
         var texts = [String: String]()
@@ -366,6 +371,7 @@ public final class LibraryStore {
       records[row.entry.id] = row
       unshown.insert(row.entry.id)
       readers[row.entry.id]?.session?.refresh(row)
+      playback.refresh(row)
     }
     counts()
     if !later {
@@ -786,6 +792,7 @@ extension LibraryStore {
       row.verifying = nil
       row.dead = false
     }
+    if choice == .there, let p = records[id]?.local { playback.follow(id, p) }
   }
 
   func remote(_ path: String) async throws -> Position? {
