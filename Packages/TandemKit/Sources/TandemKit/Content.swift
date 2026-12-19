@@ -5,7 +5,7 @@ struct Detail: Decodable, Sendable {
     struct Sub: Decodable { let id: String, title: String }
     let title: String, subs: [Sub]?, chars: Int?
   }
-  struct Audio: Decodable { let vtt: String }
+  struct Audio: Decodable { let vtt: String, url: String?, cueMap: [[Int]]? }
   struct Settings: Decodable { let s2t: Bool? }
   let id: String, kind: ItemKind, lang: String?, chapters: [Section], cover: String?, audio: Audio?,
     settings: Settings?, simplified: Bool?

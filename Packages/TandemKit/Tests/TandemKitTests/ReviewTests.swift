@@ -19,6 +19,9 @@ actor Server {
   var moved = [String: [String]]()
   var progress = [String: String]()
   var books = [String: Int]()  // 這些是書，值是章數
+  // 這些有聲音，長 60 秒、六句各 10 秒。書的第 1 章沒有聲音。
+  var voiced = Set<String>()
+  func set(voiced: Set<String>) { self.voiced = voiced }
   var delay = Duration.zero
   private var active = [String: Int]()
   private(set) var peak = [String: Int]()  // 每種請求最多同時幾個；item、md、doc、marks 合算成 text
@@ -78,7 +81,7 @@ actor Server {
           [
             "id": $0, "kind": books[$0] == nil ? "md" : "epub", "title": $0, "added": 1000,
             "source": books[$0] == nil ? "日記" : "書庫", "chapters": books[$0] ?? 1,
-          ] as [String: Any]
+          ].merging(voiced.contains($0) ? ["audio": ["id": $0, "duration": 60]] : [:]) { $1 } as [String: Any]
         }
       ])
     case "item":
@@ -88,7 +91,12 @@ actor Server {
         "chapters": (0..<(books[id] ?? 1)).map {
           ["title": books[id] == nil ? "章" : "第\($0)章", "chars": 100] as [String: Any]
         },
-      ])
+      ].merging(voiced.contains(id) ? ["audio": [
+        "id": id, "vtt": "/api/vtt/\(id)", "url": "/api/audio/\(id).m4a?v=1",
+        "cueMap": books[id] == nil ? NSNull() : [[0, 3], [3, 3], [3, 6]],
+      ] as [String: Any]] : [:]) { $1 })
+    case "vtt":
+      return Data(("WEBVTT\n\n" + (0..<6).map { "00:\($0)0.000 --> 00:\($0)9.900\n第\($0)句" }.joined(separator: "\n\n")).utf8)
     case "md":
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
       return try JSONEncoder().encode(["html": text + images.joined()])

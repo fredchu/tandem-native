@@ -7,6 +7,7 @@ public final class LibraryStore {
   public private(set) var items: [LibraryItem] = []
   public private(set) var isLoaded = false
   public private(set) var status = SyncStatus()
+  public let playback: PlaybackController
   @ObservationIgnored var records: [String: Record] = [:]
   let annotations = Annotations()
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
@@ -37,20 +38,31 @@ public final class LibraryStore {
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
-  public init(environment: TandemEnvironment) {
+  public convenience init(environment: TandemEnvironment) {
+    self.init(environment: environment, player: nil)
+  }
+  init(environment: TandemEnvironment, player: (any SoundPlayer)?) {
+    playback = PlaybackController(player: player)
     env = environment
     put = { path, body in _ = try await Transport.send(environment, path, body) }
     fetch = { try await Transport.send(environment, $0) }
+    playback.store = self
   }
-  private init(items: [LibraryItem], status: SyncStatus) {
+  private init(
+    items: [LibraryItem], status: SyncStatus,
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter])
+  ) {
+    playback = PlaybackController(preview: (items, audio))
     self.items = items
     self.status = status
     isLoaded = true
   }
-  public static func preview(_ items: [LibraryItem], status: SyncStatus = SyncStatus())
-    -> LibraryStore
-  {
-    LibraryStore(items: items, status: status)
+  /// audio：示範用的字幕與章節。播放時不出聲，時間照樣往前走。
+  public static func preview(
+    _ items: [LibraryItem], status: SyncStatus = SyncStatus(),
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter]) = { _ in ([], []) }
+  ) -> LibraryStore {
+    LibraryStore(items: items, status: status, audio: audio)
   }
   public func start() {
     if monitor == nil, env != nil {
@@ -149,6 +161,7 @@ public final class LibraryStore {
     publish(rows)
     try moveMarks()
     isLoaded = true
+    playback.restore()
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
         var texts = [String: String]()
@@ -363,6 +376,7 @@ public final class LibraryStore {
       records[row.entry.id] = row
       unshown.insert(row.entry.id)
       readers[row.entry.id]?.session?.refresh(row)
+      playback.refresh(row)
     }
     counts()
     if !later {
@@ -783,6 +797,7 @@ extension LibraryStore {
       row.verifying = nil
       row.dead = false
     }
+    if choice == .there, let p = records[id]?.local { playback.follow(id, p) }
   }
 
   func remote(_ path: String) async throws -> Position? {
