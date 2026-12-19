@@ -291,11 +291,26 @@ public final class PlaybackController {
     player.close()
     showPhase()
   }
+  private func lost(_ s: PlaybackCore.Seek) {
+    if s.reason == .user {
+      record()
+      push()
+    }
+    if useLocal() { return }
+    fail(.notOnDevice)
+    if !core.desired { trouble = nil }  // 沒在播就不用說，按播放時會再試
+    showPhase()
+  }
   private func start(_ s: PlaybackCore.Seek) {
     move(to: s.t)
     let mine = job
     Task {
-      let finished = await player.seek(s.t)
+      var finished = await player.seek(s.t)
+      if !finished, mine == job, opened, core.seeking == s {
+        // 沒有新的跳轉，卻沒跳成：再試一次。還是不行就收掉，下次按播放重新開檔，從這一秒播。
+        finished = await player.seek(s.t)
+        if !finished, mine == job, opened, core.seeking == s { return lost(s) }
+      }
       guard mine == job, case .settled(let done) = core.seekCompleted(s, finished: finished) else { return }
       sampled.sec = elapsed
       if done.reason == .user {

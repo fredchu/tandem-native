@@ -33,6 +33,7 @@ private struct ReaderPage: View {
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var passage: Double? // 剛點的那一句，從第幾秒開始
     @State private var panel: ReaderPanel.Tab?
     @State private var draft: MarkDraft?
@@ -68,7 +69,7 @@ private struct ReaderPage: View {
             session = nil
             Task { await s.close() }
         }
-        .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice { failure = nil; attempt += 1 } }
+        .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice || failure == .noSpace { failure = nil; attempt += 1 } }
         .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
         .sheet(item: $draft) { MarkEditor(itemID: session?.item.id ?? id, draft: $0).environment(\.palette, palette) }
@@ -77,7 +78,7 @@ private struct ReaderPage: View {
             Button("跳過去") { jumped = true; session?.resolve(.there) }
             Button("留在這裡", role: .cancel) { session?.resolve(.here) }
         } message: { c in
-            Text("\(c.at.formatted(.relative(presentation: .named)))讀到\(c.chapterTitle.isEmpty || session?.chapters.count == 1 ? "" : "「\(c.chapterTitle)」，")全部的 \(Int((c.overall * 100).rounded()))%。要跳過去嗎？")
+            Text(c.words(chapters: session?.chapters.count ?? 0) + "要跳過去嗎？")
         }
     }
 
@@ -116,7 +117,8 @@ private struct ReaderPage: View {
                 .task(id: passage) { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.passage = nil } }
                 .accessibilityIdentifier("reader.fromHere")
             } else if session?.isAway == true {
-                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                Button(typeSize.isAccessibilitySize ? "回去" : "回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                    .accessibilityLabel("回到正在唸的地方")
                     .accessibilityIdentifier("reader.back")
             }
         }
@@ -197,7 +199,7 @@ private struct ReaderPage: View {
         if let session, problem == nil {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
-                Button("顯示", systemImage: "textformat.size") { panel = .display }
+                Button("顯示設定", systemImage: "textformat.size") { panel = .display }
             }
             if let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
                 sound(item)
@@ -335,6 +337,9 @@ private struct ReaderProblem: View {
             case .notOnDevice:
                 if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
                 Button("再試一次", action: retry).buttonStyle(.glass)
+            case .noSpace:
+                Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
+                Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             case .missing:
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             case .unreadable:
@@ -348,6 +353,7 @@ private struct ReaderProblem: View {
     private var title: String {
         switch error {
         case .notOnDevice: "還沒存到手機"
+        case .noSpace: "手機沒有空間了"
         case .missing: "書櫃裡沒有這一篇了"
         case .unreadable: "內容讀不出來"
         }
@@ -357,10 +363,11 @@ private struct ReaderProblem: View {
         case .notOnDevice:
             if full { "手機沒有空間了，存不進來。騰出一些空間再試一次。" }
             else { switch store.status.link {
-            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+            case .unauthorized: SyncStatus.refused + "。"
             case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
             default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
             } }
+        case .noSpace: "這一篇存不進來。騰出一些空間再試一次。"
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
@@ -368,6 +375,7 @@ private struct ReaderProblem: View {
     private var icon: String {
         switch error {
         case .notOnDevice: "iphone.slash"
+        case .noSpace: "externaldrive.badge.exclamationmark"
         case .missing: "questionmark.folder"
         case .unreadable: "exclamationmark.triangle"
         }

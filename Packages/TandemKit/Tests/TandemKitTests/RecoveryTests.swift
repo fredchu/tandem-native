@@ -134,11 +134,18 @@ extension RecoveryTests {
     await s.refresh()
     #expect(s.status.link == .online)
     #expect(!changed.withLock { $0 })
-    let cold = f.store()
-    cold.fetch = { _ in throw URLError(.notConnectedToInternet) }
-    let start = Date()
-    await cold.refresh()
-    #expect(cold.items.count == 1539 && Date().timeIntervalSince(start) < 1)
+    // 開一個獨立的程式來量。全套一起跑時，別的測試也在排主執行緒，量到的是在等它們。
+    #if os(macOS)
+      await #expect(processExitsWith: .success) { [root = f.root.path as String] in
+        let cold = await LibraryStore(environment: .init(
+          baseURL: URL(string: "http://127.0.0.1")!, root: URL(fileURLWithPath: root), allowsWrites: false))
+        await MainActor.run { cold.fetch = { _ in throw URLError(.notConnectedToInternet) } }
+        let start = Date()
+        await cold.refresh()
+        let count = await cold.items.count
+        #expect(count == 1539 && Date().timeIntervalSince(start) < 1)
+      }
+    #endif
   }
 }
 

@@ -165,7 +165,7 @@ nonisolated final class ReaderTests: XCTestCase {
     @MainActor func testDisplayPanel() async throws {
         try await launch()
         open("巷口的書店")
-        app.buttons["顯示"].tap()
+        app.buttons["顯示設定"].tap()
         let stepper = app.steppers["字級"]
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
         shot("readerDisplay")

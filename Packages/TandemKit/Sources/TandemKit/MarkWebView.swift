@@ -42,6 +42,6 @@ extension ReaderSession {
 
   public func go(mark: ReaderMark) {
     guard mark.item == item.id, !mark.unresolved, chapters.indices.contains(mark.ch) else { return }
-    call("await reader.jump(n, {off:start})", ["n": mark.ch, "start": mark.start])
+    ask("await reader.jump(n, {off:start})", ["n": mark.ch, "start": mark.start])
   }
 }

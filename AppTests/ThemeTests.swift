@@ -13,6 +13,25 @@ import Testing
         }
     }
 
+    // 網頁版三色條的藍用 --blue，會跟主題走，不是寫死的
+    @Test func stripesFollowTheme() {
+        for id in ThemeID.allCases {
+            #expect(Stripes.base(Palette(id)) == [Palette.red, Palette.yellow, Palette(id).blue], "\(id)")
+        }
+    }
+
+    // 「正在聽」的章號：藍字放在深色外框上要讀得到
+    @Test func chapterNumbersReadable() {
+        func light(_ c: Color) -> Double {
+            let r = c.resolve(in: EnvironmentValues())
+            return 0.2126 * Double(r.linearRed) + 0.7152 * Double(r.linearGreen) + 0.0722 * Double(r.linearBlue)
+        }
+        for id in ThemeID.allCases {
+            let p = Palette(id)
+            #expect((light(p.tapeBlue) + 0.05) / (light(p.tape) + 0.05) >= 4.5, "\(id)")
+        }
+    }
+
     @Test func webColors() {
         let values: [ThemeID: [UInt32]] = [
             .cassette: [0x2a1c15,0x3a2a21,0x8e705d,0xd8c9bd,0xb3a194,0xffffff,0x1a1a1a,0x4d4d4d,0x6e6e6e,0xe6e0db,0x1d5fa8],
@@ -26,7 +45,7 @@ import Testing
             let actual = [h.tape,h.tape2,h.tapeLine,h.tapeInk,h.tapeDim,h.card,h.ink,h.ink2,h.ink3,h.rule,h.blue]
             #expect(actual == values[id])
         }
-        #expect([Palette.red, Palette.redKey, Palette.yellow, Palette.tapeBlue, Palette.reel] ==
-            [0xe4572e, 0xc8461f, 0xf2b705, 0x1d5fa8, 0x5a3b2c].map(Color.init(hex:)))
+        #expect([Palette.red, Palette.redKey, Palette.yellow, Palette.reel] ==
+            [0xe4572e, 0xc8461f, 0xf2b705, 0x5a3b2c].map(Color.init(hex:)))
     }
 }

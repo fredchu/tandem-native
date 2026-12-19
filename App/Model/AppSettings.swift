@@ -22,6 +22,7 @@ final class AppSettings {
         var typography: ReaderTypography?
         var fontSize = 17.0
         var lineHeight = 1.85
+        var heard: Set<String>?
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -45,6 +46,13 @@ final class AppSettings {
     var typography: ReaderTypography { get { s.typography ?? .init() } set { s.typography = newValue } }
     var fontSize: Double { get { s.fontSize } set { s.fontSize = newValue } }
     var lineHeight: Double { get { s.lineHeight } set { s.lineHeight = newValue } }
+
+    // 上次是用聽的還是用讀的，決定「繼續」卡寫什麼。開始播就記下，沒在播時打開來讀就拿掉
+    func heard(_ id: String) -> Bool { s.heard?.contains(id) ?? false }
+    func setHeard(_ id: String, _ on: Bool) {
+        guard heard(id) != on else { return }
+        if on { s.heard = (s.heard ?? []).union([id]) } else { s.heard?.remove(id) }
+    }
 
     func order(_ shelf: Shelf) -> [String] { s.order[shelf.rawValue] ?? [] }
     func setOrder(_ names: [String], _ shelf: Shelf) { s.order[shelf.rawValue] = names }

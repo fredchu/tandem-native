@@ -35,6 +35,7 @@ public final class ReaderSession {
   @ObservationIgnored private var book: Book?
   @ObservationIgnored private var local: LocalReader?
   @ObservationIgnored private var style: ReaderStyle?
+  @ObservationIgnored private var asked: (script: String, arguments: [String: Any])?
   @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
   @ObservationIgnored private var lastPush = Date.distantPast
@@ -95,11 +96,11 @@ public final class ReaderSession {
 
   public func go(chapter: Int, anchor: String? = nil) {
     guard chapters.indices.contains(chapter) else { return }
-    call("await reader.jump(n, null, anchor)", ["n": chapter, "anchor": anchor ?? NSNull()])
+    ask("await reader.jump(n, null, anchor)", ["n": chapter, "anchor": anchor ?? NSNull()])
   }
 
   /// 捲回正在唸的句子，接著跟。
-  public func backToSpeaking() { call("await reader.back()", [:]) }
+  public func backToSpeaking() { ask("await reader.back()", [:]) }
   // 聲音唸到第幾句。force：使用者剛跳到那裡，一定要帶他過去。
   func speak(_ cue: Int?, playing: Bool, force: Bool) {
     guard isReady else { return }
@@ -129,11 +130,9 @@ public final class ReaderSession {
       chapter = min(max(0, target.ch), max(0, chapters.count - 1))
       show(overall: target.all ?? 0)
       // 書目給的位置只到百分比，到了之後要把量到的字記下來。
-      if isReady {
-        call(
-          "await reader.jump(pos.ch, pos, null, mark)",
-          ["pos": json(target), "mark": remote.off == nil])
-      }
+      ask(
+        "await reader.jump(pos.ch, pos, null, mark)",
+        ["pos": json(target), "mark": remote.off == nil])
     }
     Task { await store.flush() }
   }
@@ -184,6 +183,8 @@ public final class ReaderSession {
         isReady = true
         paintMarks()
         store?.playback.tellReader(again: true)
+        if let asked { call(asked.script, asked.arguments) }
+        asked = nil
         if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
@@ -312,6 +313,10 @@ public final class ReaderSession {
     }
   }
 
+  // 使用者要去某個地方。內文還沒好就先記著最後一次，好了再去。
+  func ask(_ script: String, _ arguments: [String: Any]) {
+    if isReady { call(script, arguments) } else { asked = (script, arguments) }
+  }
   func call(_ script: String, _ arguments: [String: Any]) {
     let view = webView
     Task { _ = try? await view.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page) }

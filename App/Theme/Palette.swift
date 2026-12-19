@@ -53,11 +53,12 @@ struct Palette: Equatable {
     var ink3: Color { Color(hex: hex.ink3) }
     var rule: Color { Color(hex: hex.rule) }
     var blue: Color { Color(hex: hex.blue) }
+    var field: some View { card.overlay(ink.opacity(0.06)) } // 內文卡上的表單格子
+    var tapeBlue: Color { Color(hex: id.isDark ? hex.blue : 0x6AA2E6) } // 外框一律深色，淺色主題的藍放上去太暗
 
     static let red = Color(hex: 0xE4572E)
     static let redKey = Color(hex: 0xC8461F) // 壓白字的紅，對比才到 4.5
     static let yellow = Color(hex: 0xF2B705)
-    static let tapeBlue = Color(hex: 0x1D5FA8)
     static let reel = Color(hex: 0x5A3B2C)
 }
 

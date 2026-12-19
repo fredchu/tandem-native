@@ -9,6 +9,7 @@ export function listening(host:HTMLElement,tools:{
   tab.hidden=true
   host.append(tab)
   let cue=-1,playing=false,away=false,touching=false,scrolledAt=0,gliding=0,landedAt=0,later=0
+  let leading=0,asked=false  // 正在為了跟讀換章；換章時使用者按了「回到正在唸的地方」
   const calm=matchMedia('(prefers-reduced-motion: reduce)')
   const busy=()=>touching||Date.now()-scrolledAt<1500  // 手還在捲，這時不要搶
   function setAway(next:boolean){
@@ -67,13 +68,17 @@ export function listening(host:HTMLElement,tools:{
     clearTimeout(later)
     playing=nowPlaying
     cue=next
-    if(tools.loading())return  // 開好那一章時會再叫 check
+    if(tools.loading()){asked=cue>=0&&(asked||force);return}  // 開好那一章時會再叫 opened
     const book=tools.book(),lead=force||began||playing&&!away&&!busy()
     if(cue>=0&&!book.hasCue(cue)&&lead){
       const n=book.chapterOfCue(cue)
       if(n!==book.ch){
-        if(!await tools.openAt(n,{cue}))return setAway(playing)
+        leading++
+        const there=await tools.openAt(n,{cue}).finally(()=>leading--)
+        if(!there)return tools.loading()?setAway(playing):opened()
         tools.arrived()
+        // 開的時候聲音又往前唸了，或使用者要求回來：照最新的再走一次
+        if(cue!==next||asked)return again()
       }
     }
     const range=paint()
@@ -83,6 +88,17 @@ export function listening(host:HTMLElement,tools:{
     // 手才剛撥過、原本還在跟：等手停了再帶過去
     else if(!away&&busy()){later=window.setTimeout(()=>void listen(cue,playing),1600);return}
     setAway(!range||!lead)
+  }
+  function again(){
+    const force=asked
+    asked=false
+    return listen(cue,playing,force)
+  }
+  // 一章開好了。自己為了跟讀開的，由 listen 接著做
+  function opened(){
+    if(leading)return
+    if(asked)void again()
+    else check()
   }
   // 版面或章換了、使用者捲過：重畫，看那句還在不在畫面上
   function check(){
@@ -107,7 +123,7 @@ export function listening(host:HTMLElement,tools:{
   for(const name of ['touchend','touchcancel'])host.addEventListener(name,()=>{touching=false},{passive:true})
   return {
     api:{listen,back:()=>listen(cue,playing,true)},
-    check,following,keep,
+    check,opened,following,keep,
     stop(){clearTimeout(gliding);gliding=0},
     gliding:()=>gliding>0||Date.now()-landedAt<400,  // 捲完的尾巴也算自己捲的
     scrolled(){scrolledAt=Date.now();check()},

@@ -19,6 +19,7 @@ public final class LibraryStore {
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var refreshAgain = false
   @ObservationIgnored private var opening: Task<Void, Error>?
   @ObservationIgnored private var early: EarlyLoad?
   @ObservationIgnored private var reopener: Task<Void, Never>?
@@ -40,6 +41,7 @@ public final class LibraryStore {
   @ObservationIgnored private var finishing = Set<String>()  // 正在補齊的書
   @ObservationIgnored private let textGate = Gate()
   @ObservationIgnored private let imageGate = Gate()
+  @ObservationIgnored private var picturing = [String: [CheckedContinuation<Void, Never>]]()  // 正在抓圖的，與排隊等它的
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
@@ -98,12 +100,19 @@ public final class LibraryStore {
     uses(.wifi) || uses(.wiredEthernet)
   }
   public func refresh() async {
-    guard !refreshing, env != nil else { return }
+    guard env != nil else { return }
+    guard !refreshing else {
+      refreshAgain = true
+      return
+    }
     refreshing = true
+    refreshAgain = false
     showPhase()
     defer {
       refreshing = false
       showPhase()
+      // 等舊的那次逾時的時候，網路可能已經回來了：再試一次。
+      if refreshAgain, status.link == .offline { Task { await refresh() } }
     }
     do {
       try await open()
@@ -752,13 +761,17 @@ extension LibraryStore {
   // 只補缺的圖。room 是這一項的圖最多能占多少。
   @discardableResult func pictures(_ id: String, room: Int64, later: Bool = false) async -> Trouble?
   {
+    // 同一項已經有人在抓：等它存好，再看還缺什麼。不然同一張會存兩份，多的清不掉。
+    while picturing[id] != nil { await withCheckedContinuation { picturing[id]?.append($0) } }
     guard let env, let content = records[id]?.bundle, !content.wanted.isEmpty else { return nil }
+    picturing[id] = []
+    defer { picturing.removeValue(forKey: id)?.forEach { $0.resume() } }
     let (gate, send) = (imageGate, fetch)
     let job = Pictures(root: env.root, room: room, fetch: { try await gate.run($0, send) })
     hold(content.folder)
     defer { release(content.folder) }
     let result = await job.run(content)
-    update([id], later: later) {
+    let saved = update([id], later: later) {
       guard $0.bundle?.folder == content.folder else { return }
       // 等的時候可能有別人也補了東西，只加自己的。
       $0.bundle?.files.merge(result.files) { old, _ in old }
@@ -773,6 +786,11 @@ extension LibraryStore {
         $0.imageRetry = $0.imageRetry ?? Retry()
         $0.imageRetry?.fail()
       }
+    }
+    guard saved else {
+      let folder = env.root.appendingPathComponent(content.folder)
+      for file in result.files.values { try? FileManager.default.removeItem(at: folder.appendingPathComponent(file.name)) }
+      return .storage
     }
     return result.trouble
   }

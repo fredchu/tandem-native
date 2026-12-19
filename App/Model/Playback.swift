@@ -118,12 +118,24 @@ final class Playback {
         switch e {
         case .missing: "這一篇沒有聲音"
         case .unreadable: "音檔壞了，放不出來"
+        case .noSpace: "手機沒有空間了，聲音放不出來"
         case .notOnDevice:
             switch link {
             case .offline: "沒有網路，聲音也沒存在手機裡"
-            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale"
+            case .unauthorized: SyncStatus.refused
             default: "現在抓不到聲音"
             }
+        }
+    }
+    // 迷你播放器只有一行，講最短的
+    static func brief(_ e: ReaderError, _ link: SyncStatus.Link) -> String {
+        switch (e, link) {
+        case (.missing, _): "這一篇沒有聲音"
+        case (.unreadable, _): "音檔壞了"
+        case (.noSpace, _): "手機沒有空間了"
+        case (.notOnDevice, .offline): "沒網路，聲音沒存"
+        case (.notOnDevice, .unauthorized): "伺服器不認得這支手機"
+        case (.notOnDevice, _): "現在抓不到聲音"
         }
     }
     static func clock(_ s: Double) -> String {

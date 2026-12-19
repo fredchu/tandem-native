@@ -10,7 +10,7 @@ struct ThemeGallery: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(palette.id.name).font(.largeTitle.bold())
-                ResumeCard(item: DemoLibrary.items()[1])
+                ResumeCard(item: DemoLibrary.items()[1], chapter: DemoLibrary.items()[1].chapterLine)
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                 layout {
                     Reel(fill: 0.37)
