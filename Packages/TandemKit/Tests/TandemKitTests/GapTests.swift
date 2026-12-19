@@ -167,6 +167,27 @@ import Testing
     await s.cache("a")
     #expect(s.items[0].text == .complete && docs(s) == 4)
   }
+  // 字幕檔壞了直接按播放：只先重抓一章，別章還沒問，不可以當成伺服器說沒有。
+  // 真的問過而沒拿到的那章，照樣留著原來那份。
+  @Test(arguments: [false, true]) func brokenCaptionsAreFetchedAgain(_ vanish: Bool) async throws {
+    await server.set(voiced: ["a"])
+    let s = await book(3)
+    let content = try #require(s.records["a"]?.bundle)
+    #expect(docs(s) == 3 && content.rest == nil)
+    let root = try #require(s.env?.root)
+    let vtt = try #require(content.url("/api/vtt/a", root: root))
+    try FileManager.default.removeItem(at: vtt)
+    if vanish {
+      s.update("a") { $0.local = Position(ch: 1, all: 0.4, at: 200) }
+      await others(true, true)
+      await #expect(throws: ReaderError.unreadable) { _ = try await s.sound("a") }
+      #expect(docs(s) == 3 && s.records["a"]?.bundle?.folder == content.folder)
+    } else {
+      _ = try await s.sound("a")
+      await sync(s)  // 其他章在背景補齊
+      #expect(s.items[0].text == .complete && docs(s) == 3)
+    }
+  }
   // 抓樣式或字型的時候書不見了：不可以記成「沒有這個檔」。
   @Test(arguments: ["/api/css/", "/api/file/a/x.ttf"]) func bookVanishingBeforeSmallFiles(_ path: String) async {
     let s = r.store()

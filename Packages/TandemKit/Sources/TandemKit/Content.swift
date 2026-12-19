@@ -231,6 +231,7 @@ struct Download: Sendable {
       "/api/marks/" + id + "?s2t="
       + ((detail.settings?.s2t ?? detail.simplified ?? false) ? "1" : "0")
     try save(marks, try await fetch(marks))
+    var missed = Set<Int>()  // 這次真的問過、沒拿到的章
     if detail.kind != .audio {
       var chapters = Array(detail.chapters.indices)
       if let first, detail.kind == .epub, chapters.count > 1 {
@@ -243,6 +244,7 @@ struct Download: Sendable {
         let part: Part
         do { part = try await writer.chapter(path, known: result.settled) } catch where detail.kind == .epub && detail.chapters.count > 1 && Trouble(error) == .content {
           // 只缺這一章，別章照存。不是真的缺，就留著之後再補。
+          missed.insert(i)
           if error is NoText {
             result.lost = (result.lost ?? []).union([i])
           } else {
@@ -261,9 +263,9 @@ struct Download: Sendable {
       || result.files.keys.contains(where: { $0.hasPrefix("/api/doc/") })
     else { throw ReaderError.unreadable }
     // 手機裡本來就有的，伺服器現在卻說沒有：不換，留著原來那份。
-    // 樣式的網址帶版本號，比的時候不看。
+    // 還沒問的章不算。樣式的網址帶版本號，比的時候不看。
     func bare(_ path: String) -> Substring { path.prefix { $0 != "?" } }
-    let without = (result.lost ?? []).union(result.rest ?? []).map { "/api/doc/" + id + "/\($0)" }
+    let without = missed.map { "/api/doc/" + id + "/\($0)" }
     let had = Set((previous?.files.keys).map { $0.map(bare) } ?? [])
     if (without + (result.absent ?? [])).contains(where: { had.contains(bare($0)) }) { throw ReaderError.unreadable }
     // 內文沒變就沿用原來那份，只換書目細節與畫線。
