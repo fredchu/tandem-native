@@ -536,7 +536,7 @@ extension LibraryStore {
       let batch = ids.prefix(50).filter { records[$0].map { !removing($0).isEmpty } == true }
       ids.removeFirst(min(50, ids.count))
       var files = [URL]()
-      let saved = update(batch) { row in
+      func clear(_ row: inout Record) {
         guard let content = row.bundle else { return }
         files += removing(row).keys.compactMap { content.url($0, root: root) }
         row.images = .none
@@ -548,7 +548,16 @@ extension LibraryStore {
           row.text = .none
         }
       }
-      guard saved else { return }
+      if !update(batch, clear) {
+        // 手機全滿時連「清掉了」都記不進去：先刪圖騰出空間再記。中途被收掉，開機檢查會發現圖不在。
+        for content in batch.compactMap({ records[$0]?.bundle }) {
+          for (path, file) in content.files where file.image {
+            if let url = content.url(path, root: root) { try? FileManager.default.removeItem(at: url) }
+          }
+        }
+        files = []
+        guard update(batch, clear) else { return }
+      }
       await Task.detached { [files] in files.forEach { try? FileManager.default.removeItem(at: $0) } }.value
     }
   }

@@ -94,6 +94,24 @@ import Testing
       await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: content)
     }
+    // 全滿時把上限調低：一定要清得出空間，不然人沒有別的辦法。
+    @Test func lowerLimitFreesAFullPhone() async throws {
+      let disk = try await SmallDisk.make(megabytes: 4)
+      await server.set(ids: ["a"])
+      await server.set(text: "<p>內文</p>", image: Data(count: 1_000_000))
+      let s = store(disk)
+      s.wifi = true
+      s.setPolicy(.init(images: .all))
+      _ = await s.backgroundUpdate()
+      let picture = try #require(s.records["a"]?.bundle?.url("/api/img/a-1.png", root: disk.root))
+      try await disk.fillUp()
+      s.setPolicy(.init(images: .all, limitBytes: 0))
+      await s.settle()
+      await s.evict()
+      #expect(!FileManager.default.fileExists(atPath: picture.path))
+      #expect(s.items[0].images != .complete && s.items[0].text == .complete)
+      await disk.close()
+    }
     // 圖放不下：不算壞掉，內文照樣能讀。
     @Test func pictureThatDoesNotFitIsNotBroken() async throws {
       let disk = try await SmallDisk.make(megabytes: 2)
