@@ -130,8 +130,11 @@ nonisolated final class ReaderTests: XCTestCase {
         open("巷口的書店")
         app.buttons["顯示"].tap()
         let stepper = app.steppers["字級"]
-        XCTAssertTrue(stepper.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
         shot("readerDisplay")
+        for _ in 0 ..< 4 where !(stepper.exists && stepper.isHittable) { app.collectionViews.firstMatch.swipeUp() } // 最大字級要往下找
+        XCTAssertTrue(stepper.exists)
+        shot("readerDisplayText")
         stepper.buttons.element(boundBy: 1).tap()
         XCTAssertEqual(stepper.value as? String, "18", app.debugDescription)
     }
