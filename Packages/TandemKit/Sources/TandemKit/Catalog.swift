@@ -43,6 +43,7 @@ struct Record: Codable, Sendable, Equatable {
   var successor: String?
   var bundle: Content?, opened: Date?
   struct SavedAudio: Codable, Sendable, Equatable { var path: String, name: String, bytes: Int64 }
+  var audioTransfer: AudioTransfer?
   var audio: SavedAudio?  // 完整存好的音檔；path 是伺服器上的網址，帶版本
   var need: Int64?  // 這篇的圖至少要多少空間；放不下時記著，免得每次同步都重抓
   var textRetry: Retry?, imageRetry: Retry?, sendRetry: Retry?  // 出過錯、還沒成功的
@@ -69,7 +70,7 @@ struct Record: Codable, Sendable, Equatable {
     v.hasConflict = conflict != nil
     v.text = text
     v.images = images
-    v.audio = audio == nil ? .none : .complete
+    v.audio = audioTransfer?.state ?? (audio == nil ? .none : .complete)
     return v
   }
 }
@@ -89,7 +90,10 @@ struct Disk: Sendable {
   let queue: DatabaseQueue
   init(root: URL) throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    queue = try DatabaseQueue(path: root.appendingPathComponent("library.sqlite").path)
+    // 預設是別的連線正在寫就馬上報錯；改成排隊等，最多五秒。
+    var config = Configuration()
+    config.busyMode = .timeout(5)
+    queue = try DatabaseQueue(path: root.appendingPathComponent("library.sqlite").path, configuration: config)
     var migrations = DatabaseMigrator()
     migrations.registerMigration("v1") { db in
       try db.execute(

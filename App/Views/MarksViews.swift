@@ -61,7 +61,7 @@ struct MarkEditor: View {
                 } header: {
                     Label("備註", systemImage: "note.text").foregroundStyle(palette.blue)
                 } footer: {
-                    Text("不填備註就只保留畫線。")
+                    Text("不填備註就只保留畫線。").foregroundStyle(palette.ink2)
                 }
                 if draft.mark != nil {
                     Button("擦掉畫線", role: .destructive) { save(erase: true) }
@@ -85,6 +85,7 @@ struct MarkEditor: View {
         }
         .tint(palette.ink)
         .preferredColorScheme(palette.id.isDark ? .dark : .light)
+        .interactiveDismissDisabled(text != (draft.mark?.note ?? "")) // 打了字就不能一拉就關，免得整段不見
     }
 
     private func save(erase: Bool = false) {
@@ -131,6 +132,7 @@ struct MarksList: View {
                     .contentShape(Rectangle())
                 }
                 .disabled(mark.unresolved)
+                .accessibilityLabel(words(mark))
                 .accessibilityHint("跳到畫線的位置")
                 Button { draft = MarkDraft(mark) } label: {
                     Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
@@ -150,6 +152,14 @@ struct MarksList: View {
             }
         }
         .sheet(item: $draft) { MarkEditor(itemID: session.item.id, draft: $0) }
+    }
+
+    // 旁白看不到黃線和藍字，要說出哪段是原文、哪段是備註
+    private func words(_ mark: ReaderMark) -> String {
+        var out = mark.unresolved ? ["找不到原文"] : session.chapters.count > 1 ? ["第 \(mark.ch + 1) 章"] : []
+        out.append("畫線：" + mark.quote)
+        if let note = mark.note { out.append("備註：" + note) }
+        return out.joined(separator: "，")
     }
 }
 

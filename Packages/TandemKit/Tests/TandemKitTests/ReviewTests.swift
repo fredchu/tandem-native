@@ -22,6 +22,12 @@ actor Server {
   // 這些有聲音，長 60 秒、六句各 10 秒。書的第 1 章沒有聲音。
   var voiced = Set<String>()
   func set(voiced: Set<String>) { self.voiced = voiced }
+  var spoken = (0..<6).map { "第\($0)句" }
+  var pages = [String: String]()  // 這個路徑的內文換成這個
+  func set(spoken: [String], pages: [String: String]) {
+    self.spoken = spoken
+    self.pages = pages
+  }
   var delay = Duration.zero
   private var active = [String: Int]()
   private(set) var peak = [String: Int]()  // 每種請求最多同時幾個；item、md、doc、marks 合算成 text
@@ -96,14 +102,14 @@ actor Server {
         "cueMap": books[id] == nil ? NSNull() : [[0, 3], [3, 3], [3, 6]],
       ] as [String: Any]] : [:]) { $1 })
     case "vtt":
-      return Data(("WEBVTT\n\n" + (0..<6).map { "00:\($0)0.000 --> 00:\($0)9.900\n第\($0)句" }.joined(separator: "\n\n")).utf8)
+      return Data(("WEBVTT\n\n" + spoken.enumerated().map { "00:\($0)0.000 --> 00:\($0)9.900\n\($1)" }.joined(separator: "\n\n")).utf8)
     case "md":
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
-      return try JSONEncoder().encode(["html": text + images.joined()])
+      return try JSONEncoder().encode(["html": pages[path] ?? text + images.joined()])
     case "doc":
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
       return try JSONSerialization.data(withJSONObject: [
-        "html": "<h1>這是第\(parts[3])章</h1>" + text + images.joined(), "inline": "", "bodyClass": "",
+        "html": pages[path] ?? "<h1>這是第\(parts[3])章</h1>" + text + images.joined(), "inline": "", "bodyClass": "",
         "styles": ["/api/css/\(id)/same.css"],
       ])
     case "css": return Data("p{color:inherit}".utf8)

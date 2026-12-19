@@ -4,13 +4,20 @@ import Observation
 struct MarkWrite: Codable, Sendable {
   var mark: ReaderMark
   var delete = false
+  // 畫的當下是哪一版。伺服器看到舊編號才會重新對位置，所以換版後仍照原編號送。
+  var origin: String?
+  var sending: ReaderMark {
+    var mark = mark
+    mark.item = origin ?? mark.item
+    return mark
+  }
 
   func send(_ env: TandemEnvironment) async throws {
     guard mark.id.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) != nil else {
       throw HTTPFailure(code: 400)
     }
     let data = try await Transport.send(env, delete ? "/api/marks/" + mark.id : "/api/marks",
-      delete ? Data() : JSONEncoder().encode(mark), method: delete ? "DELETE" : "POST")
+      delete ? Data() : JSONEncoder().encode(sending), method: delete ? "DELETE" : "POST")
     let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     guard delete ? reply?["ok"] as? Bool == true : reply?["id"] as? String == mark.id else {
       throw Trouble.server
@@ -32,6 +39,9 @@ struct MarkQueue: Codable, Sendable {
   var failedCount: Int { settings.failed.count + queue.failed.count }
   var revisions = [String: Int]()
   var conversions = [String: Bool]()
+  // 已搬到新編號的舊版。畫面可能還開著舊內文，它的清單留在記憶體，不再搬第二次。
+  var moved = Set<String>()
+  var stale = Set<String>()  // 換過版，位置要等伺服器重新對
 
   func load(_ db: Disk) throws {
     settings = try db.read("conversionSettings") ?? ConversionSettings()
@@ -75,30 +85,44 @@ extension LibraryStore {
   }
 
   private func enqueue(_ op: MarkWrite) throws {
+    var op = op
+    let shown = op.mark, id = currentID(for: shown.item)
     var queue = annotations.queue
+    op.origin = (queue.pending + queue.failed).first { $0.mark.id == shown.id }?.origin
+    if id != shown.item {
+      op.origin = op.origin ?? shown.item
+      op.mark.item = id
+    }
     queue.pending.append(op)
-    let id = op.mark.item
-    var list = marks(for: id).filter { $0.id != op.mark.id }
-    if !op.delete { list.append(op.mark) }
-    try saveMarks(queue, id, list)
+    func change(_ id: String, _ mark: ReaderMark) -> [ReaderMark] {
+      marks(for: id).filter { $0.id != mark.id } + (op.delete ? [] : [mark])
+    }
+    // 開著的是舊版內文：新版的清單存檔，畫面上的也一起改。
+    let open = id == shown.item ? nil : change(shown.item, shown)
+    try saveMarks(queue, id, change(id, op.mark))
+    if let open { show(shown.item, open) }
     if env?.allowsWrites == true { Task { await flush() } }
   }
 
   // 畫線與待送清單同一筆交易，成功才更新畫面。
   private func saveMarks(_ queue: MarkQueue, _ id: String, _ list: [ReaderMark]? = nil) throws {
     guard let disk else { throw ReaderError.missing }
-    let sorted = list?.sorted { ($0.ch, $0.start, $0.id) < ($1.ch, $1.start, $1.id) }
+    let sorted = list.map(Self.ordered)
     try disk.queue.write { db in
       try Disk.set(db, "markQueue", queue)
       if let sorted { try Disk.set(db, "marks/" + id, sorted) }
     }
     annotations.queue = queue
     annotations.revisions[id, default: 0] += 1
-    if let sorted {
-      annotations.lists[id] = sorted
-      readers[id]?.session?.paintMarks()
-    }
+    if let sorted { show(id, sorted) }
     counts()
+  }
+  private func show(_ id: String, _ list: [ReaderMark]) {
+    annotations.lists[id] = Self.ordered(list)
+    readers[id]?.session?.paintMarks()
+  }
+  private static func ordered(_ list: [ReaderMark]) -> [ReaderMark] {
+    list.sorted { ($0.ch, $0.start, $0.id) < ($1.ch, $1.start, $1.id) }
   }
 
   func prepareMarks(_ id: String, _ book: ReaderSession.Book) {
@@ -116,7 +140,7 @@ extension LibraryStore {
     let revision = annotations.revisions[id]
     do {
       let data = try await fetch("/api/marks/" + id + "?s2t=" + (convert ? "1" : "0"))
-      guard revision == annotations.revisions[id], annotations.conversions[id] == convert else { return }
+      guard revision == annotations.revisions[id], annotations.conversions[id] ?? convert == convert else { return }
       var list = try JSONDecoder().decode([ReaderMark].self, from: data)
       guard list.allSatisfy({ $0.item == id }), Set(list.map(\.id)).count == list.count else { return }
       // 送不出去的資料也保留在手機。以目前本機結果為準，避免舊的刪除或編輯復活。
@@ -136,14 +160,17 @@ extension LibraryStore {
       let id = currentID(for: source)
       guard source != id else { continue }
       try moveSetting(from: source, to: id)
+      guard !annotations.moved.contains(source) else { continue }
       var queue = annotations.queue
       let previous = marks(for: source)
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
+        queue.pending[i].origin = queue.pending[i].origin ?? source
         queue.pending[i].mark.item = id
       }
       for i in queue.failed.indices where queue.failed[i].mark.item == source {
+        queue.failed[i].origin = queue.failed[i].origin ?? source
         queue.failed[i].mark.item = id
       }
       var list = marks(for: id)
@@ -152,7 +179,7 @@ extension LibraryStore {
         mark.item = id
         list.append(mark)
       }
-      let moved = list.sorted { ($0.ch, $0.start) < ($1.ch, $1.start) }
+      let moved = Self.ordered(list)
       try disk.queue.write { db in
         try Disk.set(db, "markQueue", queue)
         try Disk.set(db, "marks/" + id, moved)
@@ -160,9 +187,19 @@ extension LibraryStore {
       }
       annotations.queue = queue
       annotations.lists[id] = moved
-      annotations.lists[source] = []
+      if readers[source]?.session == nil { annotations.lists[source] = [] } else { annotations.moved.insert(source) }
+      annotations.stale.insert(id)
       annotations.revisions[source, default: 0] += 1
       annotations.revisions[id, default: 0] += 1
+    }
+  }
+
+  // 換過版的，送完之後跟伺服器要重新對過的位置。沒要到就留著，下次更新書目再要。
+  func alignMarks() async {
+    for id in annotations.stale where !annotations.queue.pending.contains(where: { $0.mark.item == id }) {
+      let before = annotations.revisions[id]
+      await refreshMarks(id, s2t(for: id))
+      if annotations.revisions[id] != before { annotations.stale.remove(id) }
     }
   }
 
@@ -176,7 +213,8 @@ extension LibraryStore {
         failed = true
       } catch {
         let trouble = Trouble(error)
-        if trouble != .identity && trouble != .cancelled {
+        // 沒網路不算伺服器的錯，不拉長等待；連上就要馬上送。
+        if ![.identity, .cancelled, .offline, .timeout].contains(trouble) {
           var queue = annotations.queue
           queue.retry.fail()
           do { try saveMarks(queue, first.mark.item) } catch { return .server }
@@ -185,10 +223,10 @@ extension LibraryStore {
       }
       // 等網路時可能又多了好幾筆，只移除已確認的第一筆。
       var queue = annotations.queue
-      queue.pending.removeFirst()
-      if failed { queue.failed.append(first) }
+      let done = queue.pending.removeFirst()
+      if failed { queue.failed.append(done) }
       queue.retry = Retry()
-      do { try saveMarks(queue, first.mark.item) } catch { return .server }
+      do { try saveMarks(queue, done.mark.item) } catch { return .server }
     }
     return nil
   }

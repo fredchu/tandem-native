@@ -1,10 +1,12 @@
 import {typography} from './typography'
 import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
+import {listening} from './listen'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
 let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
+const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
 const layout=typography(host,()=>book,jump,openAt)
@@ -101,6 +103,7 @@ note.addEventListener('click',event=>{
 })
 async function openAt(n:number,pos:any){
   loading=true
+  voice.stop()  // 捲到一半就換章，不可以把新的一章帶走
   const mine=++turn
   say()
   const slow=setTimeout(()=>{if(mine===turn)fetching()},400)
@@ -126,6 +129,7 @@ async function openAt(n:number,pos:any){
   delete lastGood.anchor
   place(pos)
   loading=false
+  voice.check()
   return true
 }
 function moved(){
@@ -135,6 +139,7 @@ function moved(){
 // user＝這次移動算閱讀進度
 async function jump(n:number,pos:any,anchor?:string|null,user=true){
   clearTimeout(timer)
+  voice.stop()
   const to=anchor?{...pos,anchor}:pos
   if(n===book.ch&&!loading){
     if(!to)book.resetScroll()
@@ -149,9 +154,11 @@ async function jump(n:number,pos:any,anchor?:string|null,user=true){
 const here=()=>({...lastGood,cue:null})
 // 版面變了：還沒開始讀就回到原定位置，讀了就回到最後讀到的字
 function restore(){
-  const p=touched?here():target
+  const p=touched?here():target,led=voice.following()
   applyFlow()
+  if(led&&voice.keep())return
   place(p)
+  voice.check()
 }
 let look=''
 function apply(style:any){
@@ -173,7 +180,7 @@ function apply(style:any){
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
   },
-  ...marksUI,
+  ...marksUI,...voice.api,
   convert:layout.convert,
   jump,apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
@@ -197,9 +204,11 @@ function apply(style:any){
 host.addEventListener('scroll',()=>{
   // 大小剛變時的捲動是版面擠出來的，不是使用者
   if(loading||!measurable()||size[0]!==host.clientWidth||size[1]!==host.clientHeight)return
+  if(voice.gliding())return
   if(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)return
   quiet=[NaN,NaN]
   touched=true
+  voice.scrolled()
   const f=book.frac
   post({all:overall(f),scroll:f<=0?'top':f>=.999?'bottom':f>previous?'down':'up'})
   previous=f
@@ -224,7 +233,7 @@ new ResizeObserver(()=>{
     moved()
   }else post({position:currentPos()}) // 沒捲過，只更新畫面上的數字，不算閱讀
 }).observe(host)
-host.addEventListener('load',()=>{if(!loading&&!touched)place(target)},true)
+host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)},true)
 host.addEventListener('click',event=>{
   event.preventDefault()
   if(loading||getSelection()?.isCollapsed===false)return
@@ -236,6 +245,7 @@ host.addEventListener('click',event=>{
   else if(href.startsWith('#')&&href.length>1)void jump(book.ch,here(),href.slice(1))
   else if(img)post({image:img.src})
   else if(/^(https?|mailto):/i.test(href))post({link:href})
-  else if(!layout.tap(event))post({blank:true})
+  // 先後由協調者裁決：畫線 → 連結與圖片 → 翻頁的左右兩側 → 有聲音的句子 → 空白處
+  else if(!layout.tap(event)&&!voice.tap(event))post({blank:true})
 })
 host.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement)e.target.classList.add('broken')},true)

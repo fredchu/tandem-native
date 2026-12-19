@@ -4,6 +4,7 @@ import TandemKit
 
 @main
 struct TandemNativeApp: App {
+    @UIApplicationDelegateAdaptor(AudioAppDelegate.self) private var audioDelegate
     @State private var store: LibraryStore
     @State private var playback: Playback
     @State private var settings = AppSettings(defaults: Self.defaults)
@@ -18,6 +19,7 @@ struct TandemNativeApp: App {
         #if DEBUG
         DemoPlayback.begin(playback, store.items)
         #endif
+        audioDelegate.store = store
     }
 
     var body: some Scene {
