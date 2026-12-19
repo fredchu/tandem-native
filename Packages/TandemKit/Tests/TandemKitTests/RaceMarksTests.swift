@@ -150,6 +150,8 @@ import WebKit
     await wait("開始") { box.asked == 1 }
     await s.networkChanged(satisfied: true, pictures: false)
     await old.value
+    // 補試的那次要排隊，忙的時候 0.3 秒還輪不到。先等它真的做完，再看有沒有第三次。
+    await wait("補試一次") { box.asked >= 2 && s.status.phase == .idle }
     try? await Task.sleep(for: .milliseconds(300))
     #expect(box.asked == 2 && s.status.link == .offline)
   }
