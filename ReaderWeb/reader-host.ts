@@ -73,10 +73,42 @@ function settled(){
   })
   return Promise.race([Promise.all([document.fonts.ready,...images]),sleep(1000)])
 }
+// 還沒存進手機的章：抓的時候說一聲，抓不到就留在原來那章並說明，不留白頁
+const note=document.querySelector<HTMLElement>('#note')!
+let retry:(()=>void)|null=null
+function say(text='',again:(()=>void)|null=null,wait=false){
+  retry=again
+  note.hidden=!text
+  note.querySelector('p')!.textContent=text
+  note.querySelector<HTMLElement>('[data-act=again]')!.hidden=!again
+  note.querySelector<HTMLElement>('[data-act=close]')!.hidden=wait
+}
+function absent(n:number,broken:boolean,again?:()=>void){
+  const name='「'+(book.item.chapters[n]?.title||'第 '+(n+1)+' 章')+'」'
+  say(broken?name+'的內容打不開。':name+'還沒存進手機，現在連不上。有網路時再試一次。',again)
+}
+note.addEventListener('click',event=>{
+  const button=(event.target as HTMLElement).closest('button')
+  if(!button)return
+  const again=retry
+  say()
+  if(button.dataset.act==='again')again?.()
+})
 async function openAt(n:number,pos:any){
   loading=true
   const mine=++turn
-  if(!await book.show(n)||!root.isConnected)return false
+  say()
+  const slow=setTimeout(()=>{if(mine===turn)say('正在抓這一章…',null,true)},400)
+  try{
+    if(!await book.show(n)||!root.isConnected)return false
+  }catch(error:any){
+    if(mine!==turn)return false
+    if(book.ch<0||!root.childElementCount)throw error
+    loading=false
+    absent(n,error?.status===410,()=>void jump(n,pos))
+    return false
+  }finally{clearTimeout(slow)}
+  if(mine===turn)say()
   await settled()
   if(mine!==turn)return false
   applyFlow()
@@ -136,7 +168,7 @@ function apply(style:any){
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
   },
-  jump,apply,currentPos,
+  jump,apply,currentPos,absent,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
     for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){

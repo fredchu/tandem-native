@@ -230,6 +230,82 @@
       await session.close()
     }
 
+    // 書只存了一部分：沒存的章不留白頁，說清楚，有網路再試就到。
+    func halfBook() async throws -> (LibraryStore, ReaderSession) {
+      await server.set(books: ["a": 6])
+      await server.set(ids: ["a"])
+      let s = await store()
+      s.update("a") { $0.local = Position(ch: 2, frac: 0, all: 0.33, at: 100) }
+      await server.set(down: (0..<6).filter { $0 != 2 }.reduce(into: []) { $0.insert("/doc/a/\($1)") })
+      let session = try await s.openReader("a")
+      await show(session)
+      #expect(session.chapter == 2 && s.items[0].text == .partial)
+      return (s, session)
+    }
+    func page(_ session: ReaderSession) async -> String {
+      await js(session, "return document.querySelector('.bk').innerText") as? String ?? ""
+    }
+    func notice(_ session: ReaderSession) async -> String {
+      await js(session, "const n=document.querySelector('#note');return n.hidden?'':n.innerText") as? String
+        ?? ""
+    }
+    @Test func missingChapterOfflineExplainsAndRetries() async throws {
+      let (s, session) = try await halfBook()
+      session.go(chapter: 4)
+      await wait { await notice(session).contains("還沒存進手機") }
+      #expect(await notice(session).contains("「第4章」"))
+      #expect(await page(session).contains("這是第2章"))
+      #expect(session.chapter == 2)
+      // 留在原來那章仍可以讀、記得住位置。
+      await scroll(session, 2000)
+      await wait { (s.records["a"]?.local?.at ?? 0) > 100 }
+      #expect(s.records["a"]?.local?.ch == 2)
+      await server.set(down: [])
+      _ = await js(session, "document.querySelector('#note [data-act=again]').click()")
+      await wait { session.chapter == 4 }
+      #expect(await page(session).contains("這是第4章"))
+      #expect(await notice(session) == "")
+      await session.close()
+      #expect(s.records["a"]?.local?.ch == 4)
+    }
+    @Test func slowChapterSaysSoThenOpens() async throws {
+      let (_, session) = try await halfBook()
+      await server.set(down: [])
+      await server.hold("/doc/a/5")
+      session.go(chapter: 5)
+      await wait { await notice(session).contains("正在抓這一章") }
+      #expect(await page(session).contains("這是第2章"))
+      // 等的時候改去別章，之後晚到的不可以把畫面搶走。
+      session.go(chapter: 3)
+      await wait { session.chapter == 3 }
+      await server.release()
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(await page(session).contains("這是第3章"))
+      #expect(await notice(session) == "")
+      await session.close()
+    }
+    @Test func brokenChapterSaysItCannotOpen() async throws {
+      let (_, session) = try await halfBook()
+      await server.set(status: ["/doc/a/0": 404], down: [])
+      session.go(chapter: 0)
+      await wait { await notice(session).contains("打不開") }
+      #expect(session.chapter == 2)
+      await session.close()
+    }
+    @Test func choosingThereWaitsForTheMissingChapter() async throws {
+      let (s, session) = try await halfBook()
+      s.update("a") { $0.conflict = Position(ch: 5, all: 0.9, at: 200) }
+      session.resolve(.there)
+      await wait { await notice(session).contains("還沒存進手機") }
+      #expect(session.conflict?.chapter == 5 && session.chapter == 2)
+      #expect(s.records["a"]?.local?.ch == 2)
+      await server.set(down: [])
+      session.resolve(.there)
+      await wait { session.chapter == 5 }
+      #expect(session.conflict == nil)
+      await session.close()
+    }
+
     // 真的示範書庫：同步後斷線，每一項都要打得開、有字。
     @Test func everyDemoItemOpensOffline() async throws {
       guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init)

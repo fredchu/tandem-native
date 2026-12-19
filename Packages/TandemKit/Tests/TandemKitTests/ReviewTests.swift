@@ -58,7 +58,10 @@ actor Server {
     active[group, default: 0] += 1
     peak[group] = max(peak[group] ?? 0, active[group]!)
     defer { active[group]! -= 1 }
-    if delay > .zero { try await Task.sleep(for: delay) }
+    if delay > .zero {
+      // 真的連線被取消時丟的是這種錯
+      do { try await Task.sleep(for: delay) } catch { throw URLError(.cancelled) }
+    }
     if gates.contains(where: path.contains) {
       await withCheckedContinuation { waiting.append($0) }
     }

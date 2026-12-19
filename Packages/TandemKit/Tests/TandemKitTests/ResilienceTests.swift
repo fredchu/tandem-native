@@ -169,4 +169,161 @@ import Testing
     #expect(kept == (0..<3).map { "/api/img/n00-\($0).png" })
     #expect(s.records["n00"]?.need == 4000)
   }
+
+  // 沒存過的整本書：先抓目前這一章
+  func book(_ chapters: Int = 6, at ch: Int = 3) async -> LibraryStore {
+    let s = r.store()
+    await server.set(books: ["a": chapters])
+    await server.set(ids: ["a"])
+    await sync(s)
+    #expect(s.items[0].text == .none)
+    s.update("a") { $0.local = Position(ch: ch, off: 5, frac: 0.1, all: 0.5, at: 100) }
+    _ = await server.take()
+    return s
+  }
+  func holdOthers(_ chapters: [Int]) async {
+    for n in chapters { await server.hold("/api/doc/a/\(n)") }
+  }
+  @Test func openingShowsCurrentChapterBeforeTheRest() async throws {
+    let s = await book()
+    await holdOthers([0, 1, 2, 4, 5])
+    let session = try await s.openReader("a")
+    #expect(session.chapters.count == 6 && session.chapter == 3)
+    #expect(s.items[0].text == .partial)
+    #expect(await server.take().filter { $0.contains("/doc/") }.first == "/api/doc/a/3")
+    await r.wait { await server.isHolding }
+    // 背景還卡著，使用者要的那一章照樣先到。
+    await server.release()
+    await holdOthers([0, 1, 2])
+    #expect(await s.chapter("a", 5, urgent: true) == nil)
+    #expect(s.records["a"]?.bundle?.rest?.contains(5) != true)
+    await server.release()
+    await r.wait { s.items[0].text == .complete }
+    #expect(s.items[0].text == .complete && s.records["a"]?.bundle?.rest == nil)
+    #expect(s.records["a"]?.bundle?.valid(root: r.f.root) == true)
+    #expect(await server.peak["text"]! <= 5)
+    await session.close()
+  }
+  @Test func halfSavedBookSurvivesRelaunch() async throws {
+    let s = await book()
+    await server.set(status: ["/doc/a/5": 500])
+    let session = try await s.openReader("a")
+    await r.wait { s.records["a"]?.bundle?.rest == [5] }
+    await session.close()
+    #expect(s.items[0].text == .partial)
+
+    let cold = r.store()
+    cold.fetch = { _ in throw URLError(.notConnectedToInternet) }
+    await sync(cold)
+    #expect(cold.items[0].text == .partial)
+    let again = try await cold.openReader("a")
+    #expect(again.chapter == 3)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(cold.records["a"]?.textRetry == nil)  // 沒網路時打開，不算書的錯
+    await again.close()
+    cold.update("a") { $0.local = Position(ch: 5, all: 0.9, at: 200) }
+    await #expect(throws: ReaderError.notOnDevice) { _ = try await cold.openReader("a") }
+
+    await server.set(status: [:])
+    let next = r.store()
+    _ = await server.take()
+    await sync(next)
+    #expect(next.items[0].text == .complete)
+    // 只補缺的那一章，不整本重抓。
+    #expect(await server.take().filter { $0.contains("/doc/") } == ["/api/doc/a/5"])
+  }
+  @Test func pinningHalfSavedBookFinishesIt() async throws {
+    let s = await book()
+    await server.set(status: ["/doc/a/0": 500, "/doc/a/1": 500])
+    let session = try await s.openReader("a")
+    await r.wait { s.records["a"]?.bundle?.rest == [0, 1] }
+    try await Task.sleep(for: .milliseconds(50))
+    await server.set(status: [:])
+    s.setPinned("a", true)
+    await r.wait { s.items[0].text == .complete && s.items[0].images == .complete }
+    #expect(s.items[0].text == .complete && s.items[0].images == .complete)
+    await session.close()
+  }
+
+  // 重新核對後內容沒變，就沿用原來那份，開著的頁面才等得到後來補的圖。
+  @Test func unchangedRecheckKeepsTheSameFiles() async throws {
+    let s = r.store()
+    await server.set(status: ["/img/": 503])
+    await sync(s)
+    let old = try #require(s.records["a"]?.bundle)
+    s.update("a") { $0.bundle?.checked = .distantPast }
+    #expect(await s.cache("a") == nil)
+    let now = try #require(s.records["a"]?.bundle)
+    #expect(now.folder == old.folder && now.checked.timeIntervalSinceNow > -10)
+    #expect(now.valid(root: r.f.root))
+    let names = try FileManager.default.contentsOfDirectory(
+      atPath: r.f.root.appendingPathComponent(now.folder).path)
+    #expect(Set(names) == Set(now.files.values.map(\.name)))
+    #expect(try FileManager.default.contentsOfDirectory(
+      atPath: r.f.root.appendingPathComponent("content/a").path).count == 1)
+    await server.set(status: [:])
+    await sync(s)
+    #expect(s.items[0].images == .complete && s.records["a"]?.bundle?.folder == old.folder)
+  }
+
+  // 系統喚醒
+  @Test func backgroundSendsProgressFirstAndFinishes() async {
+    let s = await pending(3)
+    await server.set(ids: ids(8))
+    var order = [String]()
+    s.put = { [server] path, _ in
+      order.append(path)
+      #expect(await server.log.contains("/api/library") == false)
+    }
+    #expect(await s.backgroundUpdate())
+    #expect(order.count == 3 && s.status.pendingWrites == 0)
+    // 回來時就做完了，不用再等。
+    #expect(s.items.count == 8 && s.items.allSatisfy { $0.text == .complete })
+    #expect(s.status.phase == .idle)
+  }
+  @Test func backgroundFromColdStart() async {
+    let s = await pending(2)
+    _ = s
+    let cold = r.store()
+    cold.env?.allowsWrites = true
+    var puts = 0
+    cold.put = { _, _ in puts += 1 }
+    #expect(await cold.backgroundUpdate())
+    #expect(puts == 2 && cold.items.count == 2)
+  }
+  @Test func cancelledBackgroundStopsQuicklyAndResumes() async {
+    let s = r.store()
+    await server.set(ids: ids(30))
+    await server.set(delay: .milliseconds(100))
+    let work = Task { await s.backgroundUpdate() }
+    await r.wait { s.items.contains { $0.text == .complete } }
+    let start = Date()
+    work.cancel()
+    #expect(await work.value == false)
+    #expect(Date().timeIntervalSince(start) < 1)
+    #expect(s.status.link == .online)  // 時間到不是斷線
+    #expect(s.items.allSatisfy { $0.text != .failed } && s.records.values.allSatisfy { $0.textRetry == nil })
+    _ = await server.take()
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(await server.take().isEmpty)
+    #expect(done(s).count < 30)
+    await server.set(delay: .zero)
+    await sync(s)
+    #expect(done(s).count == 30)
+  }
+  @Test func backgroundWaitsForRunningRefresh() async {
+    let s = r.store()
+    await server.set(ids: ids(5))
+    await server.set(delay: .milliseconds(20))
+    let first = Task { await s.refresh() }
+    await Task.yield()
+    #expect(await s.backgroundUpdate())
+    #expect(done(s).count == 5)
+    await first.value
+  }
+  @Test func backgroundReportsFailure() async {
+    let s = r.store()
+    await server.set(down: ["/api/"])
+    #expect(await s.backgroundUpdate() == false)
+  }
 }

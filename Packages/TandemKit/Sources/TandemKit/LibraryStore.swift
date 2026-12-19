@@ -27,6 +27,7 @@ public final class LibraryStore {
   @ObservationIgnored private var reading = [String: Int]()  // 正在閱讀的檔案版本，不可刪
   @ObservationIgnored var readers = [String: WeakReader]()
   @ObservationIgnored private var monitor: NWPathMonitor?
+  @ObservationIgnored private var finishing = Set<String>()  // 正在補齊的書
   @ObservationIgnored private let textGate = Gate()
   @ObservationIgnored private let imageGate = Gate()
   public private(set) var policy = StoragePolicy()
@@ -90,6 +91,34 @@ public final class LibraryStore {
       isLoaded = true
       let trouble = Trouble(error)
       if trouble == .content { status.link = .serverError } else { judge(trouble) }
+    }
+  }
+
+  /// 系統在背景喚醒 App 時呼叫：先送進度，再更新書目，最後補內容，全部做完才回來。
+  /// 系統時間到就取消這個工作，已存好的都留著，下次接著做。回傳 true 表示做完而且連得上。
+  public func backgroundUpdate() async -> Bool {
+    guard env != nil else { return false }
+    await withTaskCancellationHandler {
+      try? await open()
+      await idle()
+      await flush()
+      await refresh()
+      await idle()
+      if Task.isCancelled { stopFill() }
+      while let filler, !Task.isCancelled { await filler.value }
+    } onCancel: {
+      Task { @MainActor in self.stopFill() }
+    }
+    return !Task.isCancelled && status.link == .online
+  }
+  private func stopFill() {
+    fillAgain = false
+    filler?.cancel()
+  }
+  // 前景剛好也在更新時，等它做完。
+  private func idle() async {
+    while refreshing || flushing, !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(50))
     }
   }
 
@@ -329,9 +358,11 @@ public final class LibraryStore {
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
-    if on && status.link == .online && records[id]?.images != .complete {
+    if on && status.link == .online
+      && (records[id]?.images != .complete || records[id]?.text != .complete)
+    {
       Task {
-        if records[id]?.bundle == nil { judgeSingle(await cache(id)) }
+        if records[id]?.text != .complete { judgeSingle(await cache(id)) }
         if wifi { judgeSingle(await pictures(id, room: .max)) }
         await evict()
       }
@@ -436,38 +467,152 @@ extension LibraryStore {
   }
 
   // 抓一項的文字。回傳沒成功的原因。
-  @discardableResult func cache(_ id: String, later: Bool = false) async -> Trouble? {
+  // first：使用者正等著看，整本書只先抓這一章，不排隊。
+  @discardableResult func cache(_ id: String, first: Int? = nil, later: Bool = false) async
+    -> Trouble?
+  {
     guard let env, let row = records[id], row.visible else { return nil }
-    let (gate, send) = (textGate, fetch)
+    if row.bundle?.rest != nil { return await finish(id, later: later) }
     let job = Download(
-      root: env.root, id: id, interrupt: interruptAt, fetch: { try await gate.run($0, send) },
-      previous: row.bundle)
+      root: env.root, id: id, interrupt: interruptAt, fetch: texts(urgent: first != nil),
+      previous: row.bundle, first: first)
     do {
       let content = try await job.run()
       guard records[id]?.bundle?.folder == row.bundle?.folder, records[id]?.visible == true else {
         discard(content.folder)
         return nil
       }
+      if let old = records[id]?.bundle, old.folder == content.folder {
+        keep(id, old, content, later: later)
+        return nil
+      }
       update([id], later: later) {
         if $0.bundle?.pictures != content.pictures { $0.need = nil }
         $0.bundle = content
-        $0.text = .complete
-        $0.images = content.missing == 0 ? .complete : .partial
+        $0.text = content.textState
+        $0.images = content.imageState
         $0.textRetry = nil
       }
       if let old = row.bundle { discard(old.folder) }
       return nil
     } catch {
       let trouble = Trouble(error)
-      if trouble != .cancelled, trouble != .identity {
-        update([id], later: later) {
-          $0.textRetry = $0.textRetry ?? Retry()
-          $0.textRetry?.fail()
-          if trouble == .content, $0.bundle == nil { $0.text = .failed }
-        }
-      }
+      textFailed(id, trouble, later: later)
       return trouble
     }
+  }
+  // 重新核對後內文沒變：沿用同一份，new 只帶新的書目細節與畫線。
+  private func keep(_ id: String, _ old: Content, _ new: Content, later: Bool) {
+    let stale = old.files.filter { $0.key == "/api/item/" + id || $0.key.hasPrefix("/api/marks/") }
+    update([id], later: later) {
+      for path in stale.keys { $0.bundle?.files[path] = nil }
+      $0.bundle?.files.merge(new.files) { _, new in new }
+      $0.bundle?.checked = new.checked
+      $0.bundle?.broken = nil
+      $0.textRetry = nil
+    }
+    guard let root = env?.root else { return }
+    for file in stale.values where records[id]?.bundle?.files.values.contains(file) == false {
+      try? FileManager.default.removeItem(at: root.appendingPathComponent(old.folder + "/" + file.name))
+    }
+  }
+  private func texts(urgent: Bool) -> Fetch {
+    let (gate, send) = (textGate, fetch)
+    if urgent { return send }
+    return { try await gate.run($0, send) }
+  }
+  private func textFailed(_ id: String, _ trouble: Trouble, later: Bool) {
+    guard trouble != .cancelled, trouble != .identity else { return }
+    update([id], later: later) {
+      // 背景整批補的時候才算這一篇的錯。使用者在沒網路時點開，不可以害它之後等更久。
+      if later {
+        $0.textRetry = $0.textRetry ?? Retry()
+        $0.textRetry?.fail()
+      }
+      if trouble == .content, $0.bundle == nil { $0.text = .failed }
+    }
+  }
+  // 把還沒抓的一章補進已登記的那一版。
+  func chapter(_ id: String, _ n: Int, urgent: Bool = false, later: Bool = false) async -> Trouble?
+  {
+    guard let env, let content = records[id]?.bundle, content.rest?.contains(n) == true else {
+      return nil
+    }
+    let dir = env.root.appendingPathComponent(content.folder)
+    hold(content.folder)
+    defer { release(content.folder) }
+    do {
+      let part = try await Writer(dir: dir, fetch: texts(urgent: urgent)).chapter(
+        "/api/doc/\(id)/\(n)", known: Set(content.files.keys))
+      var unused = part.files
+      update([id], later: later) {
+        // 等的時候別人可能先補好了，或整份換掉了。
+        guard var now = $0.bundle, now.folder == content.folder, now.rest?.contains(n) == true
+        else { return }
+        unused = part.files.filter { now.files[$0.key] != nil }
+        now.files.merge(part.files) { old, _ in old }
+        now.pictures.formUnion(part.pictures)
+        now.external += part.external
+        now.rest?.remove(n)
+        if now.rest?.isEmpty == true { now.rest = nil }
+        $0.bundle = now
+        $0.need = nil
+        $0.text = now.textState
+        $0.images = now.imageState
+        if now.rest == nil { $0.textRetry = nil }
+      }
+      for file in unused.values {
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(file.name))
+      }
+      return nil
+    } catch { return Trouble(error) }
+  }
+  // 補齊整本書：從正在看的往後，再回頭補前面。
+  @discardableResult func finish(_ id: String, later: Bool = false) async -> Trouble? {
+    guard let row = records[id], let rest = row.bundle?.rest, finishing.insert(id).inserted
+    else { return nil }
+    defer { finishing.remove(id) }
+    let now = readers[id]?.session?.chapter ?? row.local?.ch ?? row.entry.progress?.ch ?? 0
+    let order = rest.filter { $0 >= now }.sorted() + rest.filter { $0 < now }.sorted()
+    let result = await run(order) { n in await self.chapter(id, n, later: later) }
+    if let problem = result.problem { textFailed(id, problem, later: later) }
+    // 一章都沒拿到，也算這本書沒成功。
+    return result.stop ?? (result.failed == order.count ? result.problem : nil)
+  }
+  // 最多四個同時做。連續三個連不上就停，stop 是停下來的原因；problem 是最後一個沒成功的原因。
+  private func run<Job: Sendable>(
+    _ queue: [Job], step: (Int) -> Void = { _ in },
+    _ work: @escaping @MainActor (Job) async -> Trouble?
+  ) async -> (stop: Trouble?, problem: Trouble?, failed: Int) {
+    var streak = Streak()
+    var started = 0
+    var done = 0
+    var stop: Trouble?
+    var problem: Trouble?
+    var failed = 0
+    await withTaskGroup(of: Trouble?.self) { group in
+      while true {
+        while stop == nil, started < queue.count, !Task.isCancelled,
+          streak.allows(running: started - done)
+        {
+          let job = queue[started]
+          started += 1
+          group.addTask { await work(job) }
+        }
+        step(done)
+        guard let trouble = await group.next() else { break }
+        done += 1
+        if stop == nil, let trouble {
+          problem = trouble
+          failed += 1
+        }
+        if stop == nil, streak.add(trouble) {
+          stop = trouble
+          group.cancelAll()
+        }
+      }
+    }
+    return Task.isCancelled ? (.cancelled, .cancelled, failed) : (stop, problem, failed)
   }
   // 只補缺的圖。room 是這一項的圖最多能占多少。
   @discardableResult func pictures(_ id: String, room: Int64, later: Bool = false) async -> Trouble?
@@ -486,10 +631,10 @@ extension LibraryStore {
       $0.bundle?.broken = broken.isEmpty ? nil : broken
       $0.bundle?.shaky = result.shaky.isEmpty ? nil : result.shaky
       $0.need = result.need
-      $0.images = $0.bundle?.missing == 0 ? .complete : .partial
+      $0.images = $0.bundle?.imageState ?? .none
       if result.shaky.isEmpty {
         $0.imageRetry = nil
-      } else {
+      } else if later {
         $0.imageRetry = $0.imageRetry ?? Retry()
         $0.imageRetry?.fail()
       }
@@ -513,7 +658,7 @@ extension LibraryStore {
     guard filler == nil else { return }
     filler = Task {
       await checker?.value
-      while fillAgain {
+      while fillAgain, !Task.isCancelled {
         fillAgain = false
         await fill()
       }
@@ -521,6 +666,7 @@ extension LibraryStore {
       fillPhase = .idle
       showPhase()
       filler = nil
+      if fillAgain { startFill() }  // 取消之後又有人要補
     }
   }
   private func fill() async {
@@ -553,38 +699,22 @@ extension LibraryStore {
   }
   // 四篇同時抓。出過錯的排最後，還沒到再試時間的先跳過。回傳 false 表示連線有問題，停住。
   private func fillTexts() async -> Bool {
+    guard status.link == .online else { return false }
     let rows = ranked().filter { row in
       guard row.visible, row.textRetry?.waits != true else { return false }
+      if row.bundle?.rest != nil { return true }  // 讀到一半的書，補齊
       if let saved = row.bundle { return wifi && saved.checked.timeIntervalSinceNow < -604800 }
       return row.pinned || keepsText(row)
     }
     let queue = (rows.filter { $0.textRetry == nil } + rows.filter { $0.textRetry != nil })
       .map(\.entry.id)
-    var streak = Streak()
-    var started = 0
-    var done = 0
-    var stopped = false
-    await withTaskGroup(of: Trouble?.self) { group in
-      while true {
-        while !stopped, started < queue.count, status.link == .online, !Task.isCancelled,
-          streak.allows(running: started - done)
-        {
-          let id = queue[started]
-          started += 1
-          group.addTask { await self.cache(id, later: true) }
-        }
-        fillPhase = .texts(done: done, total: queue.count)
-        showPhase()
-        guard let trouble = await group.next() else { break }
-        done += 1
-        if !stopped, streak.add(trouble) {
-          stopped = true
-          judge(trouble)
-          group.cancelAll()
-        }
-      }
-    }
-    return !stopped && status.link == .online && !Task.isCancelled
+    let (stop, _, _) = await run(queue, step: { done in
+      fillPhase = .texts(done: done, total: queue.count)
+      showPhase()
+    }) { id in await self.cache(id, later: true) }
+    guard let stop else { return status.link == .online }
+    judge(stop)
+    return false
   }
 }
 
