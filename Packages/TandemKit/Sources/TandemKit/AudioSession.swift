@@ -8,7 +8,7 @@ import Foundation
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
     didFinishDownloadingTo location: URL) {
     guard let token = downloadTask.taskDescription else { return }
-    store?.finishDownload(token, location, response: downloadTask.response)
+    store?.finishDownload(token, location, response: downloadTask.response, task: downloadTask)
   }
 
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -22,7 +22,7 @@ import Foundation
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    if let token = task.taskDescription, let error { store?.downloadFailed(token, error) }
+    if let token = task.taskDescription, let error { store?.downloadFailed(token, error, task: task) }
   }
 
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

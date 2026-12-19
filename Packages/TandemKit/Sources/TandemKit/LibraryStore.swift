@@ -18,6 +18,7 @@ public final class LibraryStore {
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var opening: Task<Void, Error>?
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
   @ObservationIgnored var flushing = false
   @ObservationIgnored private var flushAgain = false
@@ -112,6 +113,7 @@ public final class LibraryStore {
       else { return }
       try await reconcile(entries)
       await flush(alive: true)
+      retryDownloads()
       startFill()
     } catch {
       isLoaded = true
@@ -149,7 +151,15 @@ public final class LibraryStore {
   }
 
   // 先把書櫃放上畫面，檔案在不在等一下背景再查。
+  // 系統喚醒與畫面出現可能同時來，只開一次，後到的等同一次。
   func open() async throws {
+    if let opening { return try await opening.value }
+    let task = Task { try await load() }
+    opening = task
+    defer { opening = nil }
+    try await task.value
+  }
+  private func load() async throws {
     guard disk == nil, let root = env?.root else { return }
     let (db, rows) = try await Task.detached {
       let db = try Disk(root: root)

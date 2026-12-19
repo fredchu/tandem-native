@@ -6,6 +6,14 @@ import Testing
     // 使用 App 容器，讓 iOS 由系統背景工作階段下載。只連本機示範站。
     @Test func storesAudioInAppContainer() async throws {
         guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init) else { return }
+        try await download(from: port)
+    }
+    // 先跑 Tools/demo/cut.mjs，音檔送到一半就斷線；一個附 ETag，一個沒有。
+    @Test(arguments: (ProcessInfo.processInfo.environment["TANDEM_CUT_PORTS"] ?? "").split(separator: ",").compactMap { Int($0) })
+    func survivesCutConnection(_ port: Int) async throws {
+        try await download(from: port)
+    }
+    private func download(from port: Int) async throws {
         let root = URL.applicationSupportDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let store = LibraryStore(environment: .init(
             baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: root, allowsWrites: false))
