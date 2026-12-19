@@ -94,8 +94,10 @@ nonisolated final class LooksTests: XCTestCase {
         func named(_ s: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR identifier == %@", s, s)).firstMatch }
         web.staticTexts.matching(NSPredicate(format: "label CONTAINS '花貓'")).firstMatch.press(forDuration: 1.2)
         shot("13selection")
-        let more = app.buttons.matching(NSPredicate(format: "label CONTAINS '下一頁' OR label CONTAINS '更多' OR label == 'Forward'")).firstMatch
-        if !named("寫備註").waitForExistence(timeout: 3), more.exists { more.tap() }
+        // 最大字級時選單一次只放得下「畫線」，要按它右邊的箭頭才翻到「寫備註」
+        if !named("寫備註").waitForExistence(timeout: 3) {
+            named("畫線").coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: 40, dy: 0)).tap()
+        }
         XCTAssertTrue(named("寫備註").waitForExistence(timeout: 3))
         named("寫備註").tap()
         let editor = app.textViews.firstMatch
