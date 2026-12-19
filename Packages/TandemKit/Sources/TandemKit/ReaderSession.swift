@@ -13,6 +13,8 @@ public final class ReaderSession {
   public private(set) var remaining: TimeInterval = 0
   public private(set) var conflict: RemotePosition?
   public private(set) var missingImages = 0
+  /// 伺服器上就沒有內文的章數。放「有 N 章沒有內文」。
+  public private(set) var missingChapters = 0
   public private(set) var isReady = false
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
@@ -272,6 +274,7 @@ public final class ReaderSession {
     else { return }
     rest = (content.rest ?? []).union(content.lost ?? [])
     missingImages = content.missingInText + content.external
+    missingChapters = content.lost?.count ?? 0
     if local?.add(content) == true, isReady { images() }
   }
   private func images() { call("reader.images()", [:]) }

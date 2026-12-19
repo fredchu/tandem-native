@@ -597,7 +597,8 @@
     // 一打開就停在沒有本文的那一章：看得到說明，別章照樣翻得到。樣式檔缺了也不可以卡住。
     @Test func openingAtAMissingChapterStillOpensTheBook() async throws {
       await server.set(books: ["a": 4])
-      await server.set(ids: ["a"], status: ["/doc/a/2": 404, "/api/css/": 404])
+      await server.set(ids: ["a"], status: ["/api/css/": 404])
+      await server.set(spoken: [], pages: ["/api/doc/a/2": ""])
       let s = await store()
       s.update("a") { $0.local = Position(ch: 2, off: 30, all: 0.6, at: 200) }
       let session = try await s.openReader("a")

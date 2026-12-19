@@ -87,6 +87,7 @@ private struct ReaderPage: View {
     // 標題底下的小字，平常不說話
     private var note: String {
         var out: [String] = []
+        if let n = session?.missingChapters, n > 0 { out.append("有 \(n) 章沒有內文") }
         if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在手機裡") }
         return out.joined(separator: " · ")
     }

@@ -28,6 +28,10 @@ actor Server {
     self.spoken = spoken
     self.pages = pages
   }
+  var raw = [String: String]()  // 這個路徑整個回應換成這段字，不包成 JSON
+  func set(raw: [String: String]) { self.raw = raw }
+  var revision = ""  // 樣式網址後面帶的版本號
+  func set(revision: String) { self.revision = revision }
   var delay = Duration.zero
   private var active = [String: Int]()
   private(set) var peak = [String: Int]()  // 每種請求最多同時幾個；item、md、doc、marks 合算成 text
@@ -78,6 +82,7 @@ actor Server {
     if let code = status.first(where: { path.contains($0.key) })?.value {
       throw HTTPFailure(code: code)
     }
+    if let words = raw[path] { return Data(words.utf8) }
     let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
     let id = parts.count > 2 ? parts[2] : ""
     switch parts[1] {
@@ -110,7 +115,7 @@ actor Server {
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
       return try JSONSerialization.data(withJSONObject: [
         "html": pages[path] ?? "<h1>這是第\(parts[3])章</h1>" + text + images.joined(), "inline": "", "bodyClass": "",
-        "styles": ["/api/css/\(id)/same.css"],
+        "styles": ["/api/css/\(id)/same.css" + revision],
       ])
     case "css": return Data("p{color:inherit}".utf8)
     case "file": return Data("字型".utf8)
