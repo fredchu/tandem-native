@@ -9,6 +9,8 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
   private let root: URL
   private var content: Content
   private var resources = [String: URL]()
+  private var waiting = Set<ObjectIdentifier>()  // 等著抓那一章的請求
+  var fetchChapter: ((Int) async -> Trouble?)?
   init(content: Content, root: URL) {
     self.content = content
     self.root = root
@@ -54,9 +56,39 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     return view
   }
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-    guard let url = task.request.url, let file = file(for: url),
-      let data = try? Data(contentsOf: file, options: .mappedIfSafe)
-    else {
+    guard let url = task.request.url else { return }
+    if let file = file(for: url) {
+      answer(task, url, file)
+    } else if let n = missingChapter(url), let fetchChapter {
+      let key = ObjectIdentifier(task)
+      waiting.insert(key)
+      Task {
+        let trouble = await fetchChapter(n)
+        // 網頁已經不要了就不能再回話。
+        guard waiting.remove(key) != nil else { return }
+        if let file = file(for: url) {
+          answer(task, url, file)
+        } else {
+          task.didReceive(
+            HTTPURLResponse(
+              url: url, statusCode: trouble == .content ? 410 : 503, httpVersion: "HTTP/1.1",
+              headerFields: nil)!)
+          task.didFinish()
+        }
+      }
+    } else {
+      task.didFailWithError(URLError(.fileDoesNotExist))
+    }
+  }
+  private func missingChapter(_ url: URL) -> Int? {
+    let parts = url.pathComponents
+    guard url.scheme == "tandem", url.host == "local", parts.count == 5,
+      parts[1] == "api", parts[2] == "doc", let n = Int(parts[4]), content.rest?.contains(n) == true
+    else { return nil }
+    return n
+  }
+  private func answer(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL) {
+    guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
       task.didFailWithError(URLError(.fileDoesNotExist))
       return
     }
@@ -85,7 +117,9 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     task.didReceive(data)
     task.didFinish()
   }
-  func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+  func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+    waiting.remove(ObjectIdentifier(task))
+  }
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
     -> WKNavigationActionPolicy
   {

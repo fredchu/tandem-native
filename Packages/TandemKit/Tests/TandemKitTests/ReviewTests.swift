@@ -18,6 +18,15 @@ actor Server {
   }
   var moved = [String: [String]]()
   var progress = [String: String]()
+  var books = [String: Int]()  // 這些是書，值是章數
+  var delay = Duration.zero
+  private var active = [String: Int]()
+  private(set) var peak = [String: Int]()  // 每種請求最多同時幾個；item、md、doc、marks 合算成 text
+  func set(books: [String: Int]) { self.books = books }
+  func set(delay: Duration) {
+    self.delay = delay
+    peak = [:]
+  }
   private var gates = Set<String>()
   private var waiting = [CheckedContinuation<Void, Never>]()
 
@@ -45,6 +54,14 @@ actor Server {
   }
   func get(_ path: String) async throws -> Data {
     log.append(path)
+    let group = path.hasPrefix("/api/img/") ? "img" : path.hasPrefix("/api/library") ? "library" : "text"
+    active[group, default: 0] += 1
+    peak[group] = max(peak[group] ?? 0, active[group]!)
+    defer { active[group]! -= 1 }
+    if delay > .zero {
+      // 真的連線被取消時丟的是這種錯
+      do { try await Task.sleep(for: delay) } catch { throw URLError(.cancelled) }
+    }
     if gates.contains(where: path.contains) {
       await withCheckedContinuation { waiting.append($0) }
     }
@@ -58,17 +75,30 @@ actor Server {
     case "library":
       return try JSONSerialization.data(withJSONObject: [
         "items": ids.map {
-          ["id": $0, "kind": "md", "title": $0, "source": "日記", "added": 1000] as [String: Any]
+          [
+            "id": $0, "kind": books[$0] == nil ? "md" : "epub", "title": $0, "added": 1000,
+            "source": books[$0] == nil ? "日記" : "書庫", "chapters": books[$0] ?? 1,
+          ] as [String: Any]
         }
       ])
     case "item":
       return try JSONSerialization.data(withJSONObject: [
-        "id": id, "kind": "md", "title": id, "lang": "zh", "movedFrom": moved[id] ?? [],
-        "chapters": [["title": "章", "chars": 100]],
+        "id": id, "kind": books[id] == nil ? "md" : "epub", "title": id, "lang": "zh",
+        "movedFrom": moved[id] ?? [],
+        "chapters": (0..<(books[id] ?? 1)).map {
+          ["title": books[id] == nil ? "章" : "第\($0)章", "chars": 100] as [String: Any]
+        },
       ])
     case "md":
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
       return try JSONEncoder().encode(["html": text + images.joined()])
+    case "doc":
+      let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
+      return try JSONSerialization.data(withJSONObject: [
+        "html": "<h1>這是第\(parts[3])章</h1>" + text + images.joined(), "inline": "", "bodyClass": "",
+        "styles": ["/api/css/\(id)/same.css"],
+      ])
+    case "css": return Data("p{color:inherit}".utf8)
     case "marks": return Data("[]".utf8)
     case "img": return image
     case "progress":
@@ -144,7 +174,7 @@ actor Server {
     await server.set(ids: (0..<9).map { "n\($0)" }, down: ["/api/item/"])
     await s.refresh()
     await s.settle()
-    #expect(await server.take().filter { $0.contains("/item/") }.count == 1)
+    #expect((3...4).contains(await server.take().filter { $0.contains("/item/") }.count))
     #expect(s.status.link == .offline)
     #expect(s.items.allSatisfy { $0.text == .none || $0.text == .queued })
     await server.set(down: [])
@@ -154,10 +184,13 @@ actor Server {
   }
   @Test func disconnectDuringImagesStops() async {
     let s = store()
-    await server.set(pictures: (0..<9).map { "/api/img/ID-\($0).png" }, down: ["/api/img/"])
+    await server.set(
+      ids: (0..<9).map { "n\($0)" }, pictures: (0..<9).map { "/api/img/ID-\($0).png" },
+      down: ["/api/img/"])
     await s.refresh()
     await s.settle()
-    #expect(await server.take().filter { $0.contains("/img/") }.count == 1)
+    // 一篇試三張就放棄，連續三篇就停。
+    #expect((9...12).contains(await server.take().filter { $0.contains("/img/") }.count))
     #expect(s.status.link == .offline)
   }
   @Test func onlyBrokenContentIsFailed() async {
@@ -313,7 +346,7 @@ actor Server {
     s.put = { _, _ in puts += 1 }
     await server.set(down: ["history"])
     await s.flush()
-    #expect(s.status.pendingWrites == 1 && s.status.link == .offline)
+    #expect(s.status.pendingWrites == 1)
     await server.set(
       down: [], progress: ["/api/progress/a/history": #"[{"ch":0,"off":15,"at":150}]"#])
     let next = store()

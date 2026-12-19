@@ -1,4 +1,8 @@
-:root { --fs:17px; --lh:1.85; --pad:22px; --measure:36em; --sans:-apple-system,sans-serif }
+:root { --fs:17px; --lh:1.85; --pad:22px; --measure:36em; }
 body { margin:0; background:var(--card); font-family:var(--sans) }
 .card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0 }
 .bk img.broken { display:block; min-height:44px; background:var(--rule) }
+#note { position:absolute; left:var(--pad); right:var(--pad); bottom:calc(var(--bottom,0px) + 16px); display:flex; flex-wrap:wrap; align-items:center; gap:0 16px; padding:12px 16px; background:var(--card); color:var(--ink); border:1px solid var(--ink); font:16px/1.5 var(--sans) }
+#note[hidden], #note button[hidden] { display:none }
+#note p { flex:1 1 100%; margin:0 }
+#note button { min-height:44px; padding:0; background:none; border:0; color:var(--ink); font:600 16px var(--sans); text-decoration:underline; text-underline-offset:4px }

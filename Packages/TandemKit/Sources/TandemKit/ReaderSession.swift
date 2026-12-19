@@ -34,6 +34,7 @@ public final class ReaderSession {
   @ObservationIgnored private var lastPush = Date.distantPast
   @ObservationIgnored private var closed = false
   @ObservationIgnored private var documentLength = 0
+  @ObservationIgnored private var rest = Set<Int>()  // 還沒存進手機的章
 
   init(item: LibraryItem, chapters: [Chapter], webView: WKWebView) {
     self.item = item
@@ -69,6 +70,7 @@ public final class ReaderSession {
       isReady = false
       self.local?.load(webView)
     }
+    local.fetchChapter = { [weak self] in await self?.bring($0) ?? .cancelled }
     local.load(webView)
   }
 
@@ -89,6 +91,19 @@ public final class ReaderSession {
 
   public func resolve(_ choice: ConflictChoice) {
     guard let store, let remote = store.records[id]?.conflict else { return }
+    if choice == .there, lacks(remote.ch) {
+      // 那一章還沒存：抓到了才跳。抓不到就留著詢問，不動兩邊的進度。
+      Task {
+        let trouble = await bring(remote.ch)
+        guard !closed else { return }
+        if trouble == nil, !lacks(remote.ch) {
+          resolve(.there)
+        } else {
+          call("reader.absent(n, broken)", ["n": remote.ch, "broken": trouble == .content])
+        }
+      }
+      return
+    }
     store.choose(id, choice)
     if choice == .there, let target = complete(remote) {
       position = target
@@ -124,6 +139,15 @@ public final class ReaderSession {
 
   // 讀到一半換版時，進度記到新的那一項。
   private var id: String { store?.currentID(for: item.id) ?? item.id }
+
+  private func lacks(_ n: Int) -> Bool { rest.contains(n) }
+  // 把還沒存的一章抓進手機。網頁要那一章時也走這裡，網頁自己不連網。
+  private func bring(_ n: Int) async -> Trouble? {
+    guard let store else { return .cancelled }
+    let trouble = await store.chapter(item.id, n, urgent: true)
+    store.judgeSingle(trouble)
+    return trouble
+  }
 
   private func begin() {
     guard let book else { return }
@@ -217,6 +241,7 @@ public final class ReaderSession {
     }
     guard let folder = book?.content.folder, let content = row.bundle, content.folder == folder
     else { return }
+    rest = content.rest ?? []
     missingImages = content.missingInText + content.external
     if local?.add(content) == true, isReady { images() }
   }
@@ -225,6 +250,10 @@ public final class ReaderSession {
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
   func refine(_ p: Position) {
     guard !moved, store?.records[id]?.local == nil, p != position else { return }
+    if lacks(p.ch) {
+      Task { if await bring(p.ch) == nil, !closed, !lacks(p.ch) { refine(p) } }
+      return
+    }
     position = p
     if isReady { call("await reader.jump(pos.ch, pos, null, false)", ["pos": json(p)]) }
   }
@@ -269,7 +298,8 @@ public final class ReaderSession {
 extension LibraryStore {
   public func openReader(_ oldID: String) async throws(ReaderError) -> ReaderSession {
     let id = currentID(for: oldID)
-    guard let env, records[id] != nil else { throw .missing }
+    guard let env, let known = records[id] else { throw .missing }
+    let place = (known.local ?? known.entry.progress)?.ch ?? 0
     update(id) { $0.opened = .now }
     var fresh = false
     var book = await load(id, root: env.root)
@@ -283,9 +313,19 @@ extension LibraryStore {
         }
       }
       guard status.link != .offline, records[id]?.visible == true else { throw .notOnDevice }
-      await cache(id)
+      judgeSingle(await cache(id, first: place))
       book = await load(id, root: env.root)
       fresh = true
+    }
+    // 書只存了一部分，要看的那一章又還沒到：先抓那一章。
+    if let content = records[id]?.bundle, let found = book, content.rest != nil {
+      let n = min(max(0, place), found.detail.chapters.count - 1)
+      if content.rest?.contains(n) == true {
+        let trouble = await chapter(id, n, urgent: true)
+        judgeSingle(trouble)
+        if trouble != nil { throw trouble == .content ? .unreadable : .notOnDevice }
+        book = await load(id, root: env.root)
+      }
     }
     guard let row = records[id], let book else {
       throw records[id]?.text == .failed ? .unreadable : .notOnDevice
@@ -301,6 +341,10 @@ extension LibraryStore {
     let recheck = !fresh && (wifi || row.entry.kind == .md)
     Task {
       await checkRemote(id)
+      if records[id]?.bundle?.rest != nil {
+        if wifi { await pictures(id, room: .max) }
+        judgeSingle(await finish(id))
+      }
       if wifi {
         await pictures(id, room: .max)
         await evict()
