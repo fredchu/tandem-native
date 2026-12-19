@@ -113,6 +113,7 @@ actor Server {
         "styles": ["/api/css/\(id)/same.css"],
       ])
     case "css": return Data("p{color:inherit}".utf8)
+    case "file": return Data("字型".utf8)
     case "marks": return Data("[]".utf8)
     case "img": return image
     case "progress":

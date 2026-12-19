@@ -668,6 +668,8 @@ extension LibraryStore {
       $0.bundle?.files.merge(new.files) { _, new in new }
       $0.bundle?.checked = new.checked
       $0.bundle?.broken = nil
+      $0.bundle?.lost = new.lost
+      $0.bundle?.absent = new.absent
       $0.textRetry = nil
     }
     // 存進去了就清舊的；沒存進去，舊的還在用，清剛抓的。
@@ -697,14 +699,14 @@ extension LibraryStore {
   func chapter(_ id: String, _ n: Int, urgent: Bool = false, later: Bool = false) async -> Trouble?
   {
     guard let env, let content = records[id]?.bundle, content.rest?.contains(n) == true else {
-      return nil
+      return records[id]?.bundle?.lost?.contains(n) == true ? .content : nil
     }
     let dir = env.root.appendingPathComponent(content.folder)
     hold(content.folder)
     defer { release(content.folder) }
     do {
       let part = try await Writer(dir: dir, fetch: texts(urgent: urgent)).chapter(
-        "/api/doc/\(id)/\(n)", known: Set(content.files.keys))
+        "/api/doc/\(id)/\(n)", known: content.settled)
       var unused = part.files
       let saved = update([id], later: later) {
         // 等的時候別人可能先補好了，或整份換掉了。
@@ -714,6 +716,7 @@ extension LibraryStore {
         now.files.merge(part.files) { old, _ in old }
         now.pictures.formUnion(part.pictures)
         now.external += part.external
+        if !part.absent.isEmpty { now.absent = (now.absent ?? []).union(part.absent) }
         now.rest?.remove(n)
         if now.rest?.isEmpty == true { now.rest = nil }
         $0.bundle = now
@@ -726,7 +729,21 @@ extension LibraryStore {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(file.name))
       }
       return saved ? nil : .storage
-    } catch { return Trouble(error) }
+    } catch {
+      let trouble = Trouble(error)
+      guard trouble == .content else { return trouble }
+      // 伺服器沒有這一章的本文：記下來，不要每次都問，其他章照補。
+      let saved = update([id], later: later) {
+        guard var now = $0.bundle, now.folder == content.folder, now.rest?.remove(n) != nil else { return }
+        now.lost = (now.lost ?? []).union([n])
+        if now.rest?.isEmpty == true { now.rest = nil }
+        $0.bundle = now
+        $0.text = now.textState
+        $0.images = now.imageState
+        if now.rest == nil { $0.textRetry = nil }
+      }
+      return saved ? .content : .storage
+    }
   }
   // 補齊整本書：從正在看的往後，再回頭補前面。
   @discardableResult func finish(_ id: String, later: Bool = false) async -> Trouble? {
@@ -736,7 +753,7 @@ extension LibraryStore {
     let now = readers[id]?.session?.chapter ?? row.local?.ch ?? row.entry.progress?.ch ?? 0
     let order = rest.filter { $0 >= now }.sorted() + rest.filter { $0 < now }.sorted()
     let result = await run(order) { n in await self.chapter(id, n, later: later) }
-    if let problem = result.problem { textFailed(id, problem, later: later) }
+    if let problem = result.problem, problem != .content { textFailed(id, problem, later: later) }
     // 一章都沒拿到，也算這本書沒成功。
     return result.stop ?? (result.failed == order.count ? result.problem : nil)
   }

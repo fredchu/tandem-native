@@ -1,0 +1,132 @@
+import Foundation
+import Testing
+
+@testable import TandemKit
+
+// 書裡指到不存在的檔：缺的略過，其餘照存。斷線和伺服器出錯不算「不存在」。
+@MainActor struct GapTests {
+  let r = ReviewTests()
+  var server: Server { r.server }
+  nonisolated static let small = ["/api/css/", "/api/file/a/x.ttf", "/api/img/"]
+
+  func book(_ chapters: Int = 3, _ status: [String: Int] = [:], down: Set<String> = []) async -> LibraryStore {
+    let s = r.store()
+    await server.set(books: ["a": chapters])
+    await server.set(ids: ["a"], status: status, down: down)
+    await server.set(text: "<style>@font-face{src:url(/api/file/a/x.ttf)}</style><p>內文</p>", image: Data(count: 1000))
+    await sync(s)
+    s.setPinned("a", true)
+    await r.wait { s.items[0].text == .complete || s.records["a"]?.textRetry != nil }
+    await s.settle()
+    return s
+  }
+  func sync(_ s: LibraryStore) async {
+    await s.refresh()
+    await s.settle()
+  }
+  func docs(_ s: LibraryStore) -> Int { s.records["a"]?.bundle?.files.keys.filter { $0.hasPrefix("/api/doc/") }.count ?? 0 }
+
+  @Test(arguments: small, [404, 410, 400]) func missingSmallFileIsSkipped(_ path: String, _ code: Int) async throws {
+    let s = await book(3, [path: code])
+    #expect(s.items[0].text == .complete && docs(s) == 3)
+    #expect(s.records["a"]?.textRetry == nil && s.status.link == .online)
+    let opened = Date()
+    let session = try await s.openReader("a")
+    #expect(session.missingImages == (path.contains("img") ? 1 : 0))
+    await session.close()
+    // 打開時本來就會重新核對一次，等它做完
+    _ = await server.take()
+    await r.wait { s.records["a"]?.bundle.map { $0.checked > opened } ?? false }
+    await sync(s)  // 核對後的第一次更新會把缺的圖再問一次
+    _ = await server.take()
+    for _ in 0..<3 { await sync(s) }
+    #expect(await server.take().filter { $0.contains(path) }.isEmpty)  // 不可以每次更新都問
+    // 重新核對時再問，這次有了就補上。
+    await server.set(status: [:])
+    await s.cache("a")
+    await s.pictures("a", room: .max)
+    #expect(await server.take().contains { $0.contains(path) })
+    #expect(s.records["a"]?.bundle?.files.keys.contains { $0.contains(path) } == true)
+    #expect(s.items[0].text == .complete && s.records["a"]?.bundle?.valid(root: r.f.root) == true)
+  }
+  @Test(arguments: ["/api/css/", "/api/file/a/x.ttf"], [true, false]) func troubleIsNotMissing(_ path: String, _ cut: Bool) async {
+    let s = await book(3, cut ? [:] : [path: 503], down: cut ? [path] : [])
+    #expect(s.items[0].text != .complete && s.items[0].text != .failed)
+    await server.set(status: [:], down: [])
+    s.update("a") { $0.textRetry = nil }
+    await sync(s)
+    #expect(s.items[0].text == .complete && docs(s) == 3)
+    #expect(s.records["a"]?.bundle?.files.keys.contains { $0.contains(path) } == true)
+  }
+
+  // 章節本文不存在，或伺服器回空的（書裡缺那個檔時就是這樣）。
+  @Test(arguments: [true, false]) func missingChapterOnlyLosesThatOne(_ blank: Bool) async throws {
+    let blankPages = { (on: Bool) in await server.set(spoken: [], pages: on ? ["/api/doc/a/1": ""] : [:]) }
+    if blank { await blankPages(true) }
+    let s = await book(3, blank ? [:] : ["/api/doc/a/1": 404])
+    #expect(s.items[0].text == .complete && docs(s) == 2)
+    #expect(s.records["a"]?.textRetry == nil)
+    _ = await server.take()
+    for _ in 0..<3 { await sync(s) }
+    #expect(await server.take().filter { $0.contains("/doc/") }.isEmpty)
+    #expect(await s.chapter("a", 1, urgent: true) == .content)
+    // 停在那一章也打得開書
+    s.update("a") { $0.local = Position(ch: 1, all: 0.4, at: 200) }
+    let session = try await s.openReader("a")
+    #expect(session.chapters.count == 3)
+    await session.close()
+    await s.settle()
+    await server.set(status: [:])
+    await blankPages(false)
+    await s.cache("a")
+    #expect(docs(s) == 3 && s.items[0].text == .complete)
+  }
+  // 從缺的那一章開始打開，其他章在背景補齊。
+  @Test func openingAtTheMissingChapter() async throws {
+    let s = r.store()
+    await server.set(books: ["a": 4])
+    await server.set(ids: ["a"], status: ["/api/doc/a/2": 404])
+    await sync(s)
+    s.update("a") { $0.local = Position(ch: 2, all: 0.6, at: 200) }
+    let session = try await s.openReader("a")
+    await r.wait { s.items[0].text == .complete }
+    #expect(docs(s) == 3 && s.items[0].text == .complete)
+    await session.close()
+  }
+  @Test func everyChapterMissingIsStillAFailure() async {
+    let s = await book(3, ["/api/doc/a/": 404])
+    #expect(s.items[0].text == .failed)
+    // 打開時只先抓一章，先看到那一章的說明；別章也都問過才知道整本都沒有。
+    let session = try? await s.openReader("a")
+    await r.wait { s.records["a"]?.bundle?.rest == nil && s.items[0].text == .failed }
+    #expect(s.items[0].text == .failed)
+    await session?.close()
+  }
+  // 手機裡本來就有的，重新核對時伺服器說找不到：留著舊的。
+  @Test(arguments: ["/api/doc/a/1", "/api/css/", "/api/file/a/x.ttf"]) func savedCopyOutlivesTheServer(_ path: String) async {
+    let s = await book()
+    await server.set(status: [path: 404])
+    await s.cache("a")
+    #expect(s.items[0].text == .complete && docs(s) == 3)
+    #expect(s.records["a"]?.bundle?.files.keys.contains { $0.contains(path) } == true)
+  }
+
+  // 真的示範站：GAPS=1 PORT=18798 sh Tools/demo/run.sh，再帶 TANDEM_GAPS_PORT=18798 跑。
+  @Test func demoBooksWithGaps() async throws {
+    guard let port = ProcessInfo.processInfo.environment["TANDEM_GAPS_PORT"].flatMap(Int.init) else { return }
+    let s = LibraryStore(
+      environment: .init(baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: r.f.root, allowsWrites: false))
+    s.wifi = true
+    await sync(s)
+    let books = s.items.filter { $0.source == "缺檔" }
+    #expect(books.count == 5)
+    for book in books {
+      s.setPinned(book.id, true)
+      await r.wait { s.items.first { $0.id == book.id }?.text == .complete }
+      await s.settle()
+      let now = s.items.first { $0.id == book.id }!
+      #expect(now.text == .complete, "\(book.title)")
+      _ = try await s.openReader(book.id)
+    }
+  }
+}

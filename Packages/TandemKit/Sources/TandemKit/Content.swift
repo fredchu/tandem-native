@@ -69,6 +69,8 @@ struct Content: Codable, Sendable, Equatable {
   var checked = Date()
   var files = [String: File]()
   var rest: Set<Int>?  // 還沒抓的章；有的話只能算存了一部分
+  var lost: Set<Int>?  // 伺服器說沒有本文的章，整篇重新核對時才再問
+  var absent: Set<String>?  // 伺服器說不存在的樣式與字型，同上
   var pictures = Set<String>()
   var broken: Set<String>?  // 伺服器給不出來的圖，整篇重新核對時才再試
   var shaky: Set<String>?  // 上次暫時抓不到的圖，下次排後面
@@ -84,7 +86,13 @@ struct Content: Codable, Sendable, Equatable {
   func valid(root: URL, images: Bool = false) -> Bool {
     files.allSatisfy { $0.value.image != images || has($0.key, root: root) }
   }
-  var textState: LocalState { rest == nil ? .complete : .partial }
+  var textState: LocalState {
+    guard rest == nil else { return .partial }
+    // 一章都沒有，不能說存好了
+    return lost != nil && !files.keys.contains { $0.hasPrefix("/api/doc/") } ? .failed : .complete
+  }
+  // 樣式與字型已經有了或問過了，不必再抓。
+  var settled: Set<String> { Set(files.keys).union(absent ?? []) }
   var imageState: LocalState { rest == nil && missing == 0 ? .complete : .partial }
   var missing: Int { pictures.subtracting(files.keys).count }
   // 封面不在內文裡，缺了不算缺圖。
@@ -109,6 +117,7 @@ struct Part: Sendable {
   var files = [String: Content.File]()
   var pictures = Set<String>()
   var external = 0
+  var absent = Set<String>()
 }
 
 // 把文字檔寫進某個資料夾。
@@ -125,6 +134,13 @@ struct Writer: Sendable {
       throw ReaderError.unreadable
     }
     return .init(name: name, bytes: Int64(data.count), image: false)
+  }
+  // 伺服器明說沒有，或給了空的，才回 nil；斷線和伺服器出錯照樣丟出去，之後再試。
+  private func extra(_ path: String) async throws -> Data? {
+    do {
+      let data = try await fetch(path)
+      return data.isEmpty ? nil : data
+    } catch where Trouble(error) == .content { return nil }
   }
   // 內文、它的樣式和字型。known 是已經有的，不重抓。
   @concurrent func chapter(_ path: String, known: Set<String>) async throws -> Part {
@@ -154,12 +170,15 @@ struct Writer: Sendable {
     scan(doc.html)
     scan(doc.inline ?? "")
     for style in doc.styles ?? [] where !known.contains(style) && part.files[style] == nil {
-      let css = try await fetch(style)
+      guard let css = try await extra(style) else {
+        part.absent.insert(style)
+        continue
+      }
       scan(String(decoding: css, as: UTF8.self))
-      if !css.isEmpty { part.files[style] = try save(style, css) }
+      part.files[style] = try save(style, css)
     }
     for path in fonts where !known.contains(path) {
-      part.files[path] = try save(path, try await fetch(path))
+      if let font = try await extra(path) { part.files[path] = try save(path, font) } else { part.absent.insert(path) }
     }
     return part
   }
@@ -215,12 +234,22 @@ struct Download: Sendable {
       }
       for i in chapters {
         let path = detail.kind == .md ? "/api/md/" + id : "/api/doc/" + id + "/\(i)"
-        let part = try await writer.chapter(path, known: Set(result.files.keys))
+        let part: Part
+        do { part = try await writer.chapter(path, known: result.settled) } catch where detail.chapters.count > 1 && Trouble(error) == .content {
+          // 只缺這一章，別章照存。
+          result.lost = (result.lost ?? []).union([i])
+          continue
+        }
+        if !part.absent.isEmpty { result.absent = (result.absent ?? []).union(part.absent) }
         result.files.merge(part.files) { old, _ in old }
         result.pictures.formUnion(part.pictures)
         result.external += part.external
       }
     }
+    guard result.textState != .failed else { throw ReaderError.unreadable }
+    // 手機裡本來就有的，伺服器現在卻說沒有：不換，留著原來那份。
+    let gone = (result.absent ?? []).union((result.lost ?? []).map { "/api/doc/" + id + "/\($0)" })
+    if let previous, gone.contains(where: { previous.files[$0] != nil }) { throw ReaderError.unreadable }
     // 內文沒變就沿用原來那份，只換書目細節與畫線。
     if let previous, previous.rest == nil, result.rest == nil,
       previous.pictures == result.pictures

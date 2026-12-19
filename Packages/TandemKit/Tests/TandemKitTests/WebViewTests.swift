@@ -572,6 +572,26 @@
       #expect(session.chapter == 2)
       await session.close()
     }
+    // 一打開就停在沒有本文的那一章：看得到說明，別章照樣翻得到。樣式檔缺了也不可以卡住。
+    @Test func openingAtAMissingChapterStillOpensTheBook() async throws {
+      await server.set(books: ["a": 4])
+      await server.set(ids: ["a"], status: ["/doc/a/2": 404, "/api/css/": 404])
+      let s = await store()
+      s.update("a") { $0.local = Position(ch: 2, off: 30, all: 0.6, at: 200) }
+      let session = try await s.openReader("a")
+      await show(session)
+      let words = await js(session, "return document.querySelector('article').textContent") as? String
+      #expect(words == "這一章的內容打不開。")
+      await wait { s.items.first { $0.id == "a" }?.text == .complete }
+      session.go(chapter: 3)
+      await wait { session.chapter == 3 }
+      let next = await js(session, "return document.querySelector('article').textContent") as? String
+      #expect(next?.contains("這是第3章") == true)
+      // 翻回缺的那一章：留在原處並說明
+      session.go(chapter: 2)
+      await wait { await notice(session).contains("打不開") || session.chapter == 2 }
+      await session.close()
+    }
     @Test func choosingThereWaitsForTheMissingChapter() async throws {
       let (s, session) = try await halfBook()
       s.update("a") { $0.conflict = Position(ch: 5, all: 0.9, at: 200) }

@@ -41,7 +41,7 @@ public final class ReaderSession {
   @ObservationIgnored private var lastPush = Date.distantPast
   @ObservationIgnored private var closed = false
   @ObservationIgnored private var documentLength = 0
-  @ObservationIgnored private var rest = Set<Int>()  // 還沒存進手機的章
+  @ObservationIgnored private var rest = Set<Int>()  // 不在手機裡的章
 
   init(item: LibraryItem, chapters: [Chapter], webView: WKWebView) {
     self.item = item
@@ -269,7 +269,7 @@ public final class ReaderSession {
     }
     guard let folder = book?.content.folder, let content = row.bundle, content.folder == folder
     else { return }
-    rest = content.rest ?? []
+    rest = (content.rest ?? []).union(content.lost ?? [])
     missingImages = content.missingInText + content.external
     if local?.add(content) == true, isReady { images() }
   }
@@ -357,7 +357,7 @@ extension LibraryStore {
       if content.rest?.contains(n) == true {
         let trouble = await attempt { await self.chapter(id, n, urgent: true) }
         judgeSingle(trouble)
-        if let trouble { throw trouble == .content ? .unreadable : notSaved(trouble, env.root) }
+        if let trouble, trouble != .content || records[id]?.text == .failed { throw trouble == .content ? .unreadable : notSaved(trouble, env.root) }
         book = await load(id, root: env.root)
       }
     }
