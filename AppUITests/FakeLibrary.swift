@@ -11,6 +11,8 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var extra = 0
     private var progress: [String: Any]?
     private var written = 0
+    private var down = false
+    private var wait = 0.0
     static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
     private var counts: [Int]
 
@@ -23,11 +25,13 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
             c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 let text = String(decoding: data ?? Data(), as: UTF8.self), words = text.split(separator: " ", maxSplits: 2).map(String.init)
                 let path = words.count > 1 ? words[1] : ""
-                if words.first == "PUT" { self.written += 1 }
-                let gone = path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
+                if words.first == "PUT", !self.down { self.written += 1 }
+                let gone = self.down || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
                 let body = self.reply(path)
                 let head = "HTTP/1.1 \(gone ? "503 Service Unavailable" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                c.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+                self.queue.asyncAfter(deadline: .now() + (path.hasPrefix("/api/library") ? self.wait : 0)) {
+                    c.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+                }
                 c.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in c.cancel() } // 等對方收完再關
             }
         }
@@ -38,6 +42,8 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     }
     func grow(_ n: Int) { queue.sync { extra = n } }
     func read(on other: [String: Any]) { queue.sync { progress = other } } // 另一台讀到哪裡
+    func slow(_ s: Double) { queue.sync { wait = s } } // 書目晚幾秒才回
+    func cut(_ on: Bool) { queue.sync { down = on } } // 伺服器暫時壞掉
     var writes: Int { queue.sync { written } }
     func stop() { listener.cancel() }
 
@@ -56,7 +62,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         return try! JSONSerialization.data(withJSONObject: out, options: .fragmentsAllowed)
     }
     private func items() -> [[String: Any]] {
-        [["id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"]]
+        [["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"]]
             + (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
     }
     private func item(_ s: Int, _ k: Int, new: Bool) -> [String: Any] {

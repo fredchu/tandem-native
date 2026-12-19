@@ -67,6 +67,7 @@ private struct ReaderPage: View {
             Task { await s.close() }
         }
         .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice { failure = nil; attempt += 1 } }
+        .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
         .fullScreenCover(item: $image) { ZoomView(url: $0.url) }
         .alert("另一台讀到別的地方", isPresented: .constant(session?.isReady == true && session?.conflict != nil && !jumped), presenting: session?.conflict) { _ in

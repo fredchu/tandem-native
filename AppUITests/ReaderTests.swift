@@ -292,6 +292,43 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(status.label.contains("第 1／3 章"), status.label)
         XCTAssertGreaterThan(server.writes, before)
     }
+
+    // 跳過去成功之後，同一次閱讀裡另一台又讀到別處，要再問；離開再打開也要問
+    @MainActor func testNewConflictAfterJumpAsksAgain() async throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        func other(_ frac: Double, _ later: Int) { server.read(on: ["ch": 0, "frac": frac, "all": frac / 3, "at": Int(Date().timeIntervalSince1970 * 1000) + later]) }
+        func read() {
+            app.webViews.firstMatch.swipeUp(velocity: .slow)
+            sleep(1)
+        }
+        func back() {
+            if !app.buttons["目錄"].exists { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+            XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3))
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
+        }
+        try await launch(["-writes"], server: server.url)
+        open("霧中的書")
+        read(); back(); sleep(2)
+        other(0.6, 5000)
+        row("霧中的書").tap()
+        XCTAssertTrue(app.alerts.buttons["跳過去"].waitForExistence(timeout: 10))
+        app.alerts.buttons["跳過去"].tap()
+        sleep(2)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        server.cut(true); read()
+        other(0.05, 60000); server.cut(false)
+        XCUIDevice.shared.press(.home)
+        _ = app.wait(for: .runningBackground, timeout: 3)
+        app.activate()
+        XCTAssertTrue(app.alerts.buttons["留在這裡"].waitForExistence(timeout: 8), "新的衝突沒有問")
+        app.alerts.buttons["留在這裡"].tap()
+        sleep(2)
+        server.cut(true); read(); back()
+        other(0.9, 120000); server.cut(false)
+        row("霧中的書").tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 10), "再打開沒有問")
+    }
 }
 
 extension XCUIElement {
