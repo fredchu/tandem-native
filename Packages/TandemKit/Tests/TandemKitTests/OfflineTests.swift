@@ -81,7 +81,7 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
     await s.refresh()
     await s.settle()
     #expect(s.items.first?.text == .complete)
-    #expect(s.records["a"]?.bundle?.external == 1)
+    #expect(s.records["a"]?.bundle?.missingInText == 1)
   }
   @Test func revalidationReplacesChangedHtml() async throws {
     let f = Fixture()

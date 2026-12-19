@@ -394,11 +394,11 @@ extension LibraryStore {
     Task {
       await checkRemote(id)
       if records[id]?.bundle?.rest != nil {
-        if wifi { await pictures(id, room: .max) }
+        if wifi { await pictures(id, room: .max, urgent: true) }
         judgeSingle(await finish(id))
       }
       if wifi {
-        await pictures(id, room: .max)
+        await pictures(id, room: .max, urgent: true)
         await evict()
       }
       if recheck, status.link == .online { await cache(id) }

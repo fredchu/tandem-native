@@ -18,6 +18,7 @@ public final class LibraryStore {
   @ObservationIgnored var fetch: @Sendable (String) async throws -> Data = { _ in
     throw ReaderError.missing
   }
+  @ObservationIgnored var fetchOutside: Fetch = { try await OutsideFetch().get($0) }  // 別的網站的圖，不帶身分
   @ObservationIgnored private var refreshing = false
   @ObservationIgnored private var refreshAgain = false
   @ObservationIgnored private var opening: Task<Void, Error>?
@@ -41,6 +42,8 @@ public final class LibraryStore {
   @ObservationIgnored private var finishing = Set<String>()  // 正在補齊的書
   @ObservationIgnored private let textGate = Gate()
   @ObservationIgnored private let imageGate = Gate()
+  @ObservationIgnored private let outsideGate = Gate(perSite: 2)
+  @ObservationIgnored private let resting = Resting()
   @ObservationIgnored private var picturing = [String: [CheckedContinuation<Void, Never>]]()  // 正在抓圖的，與排隊等它的
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
@@ -489,7 +492,7 @@ public final class LibraryStore {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
     if on { startDownload(id) }
-    if on, records[id]?.images != .complete || records[id]?.text != .complete {
+    if on, records[id]?.images != .complete || records[id]?.bundle?.lacksPictures == true || records[id]?.text != .complete {
       Task {
         if records[id]?.text != .complete { judgeSingle(await cache(id)) }
         if wifi { judgeSingle(await pictures(id, room: .max)) }
@@ -643,7 +646,10 @@ extension LibraryStore {
         return nil
       }
       let saved = update([id], later: later) {
-        if $0.bundle?.pictures != content.pictures { $0.need = nil }
+        if $0.bundle?.pictures != content.pictures {
+          $0.need = nil
+          $0.imageRetry = nil
+        }
         $0.bundle = content
         $0.text = content.textState
         $0.images = content.imageState
@@ -669,7 +675,10 @@ extension LibraryStore {
       for path in stale.keys { $0.bundle?.files[path] = nil }
       $0.bundle?.files.merge(new.files) { _, new in new }
       $0.bundle?.checked = new.checked
-      $0.bundle?.broken = nil
+      // 站內圖重新試。外站說沒有的就是沒有，每次打開都會走到這裡，一週才再問一次。
+      let gone: Set<String> = old.checked.timeIntervalSinceNow < -604800 ? [] : ($0.bundle?.broken ?? []).filter(Outside.isOutside)
+      $0.bundle?.broken = gone.isEmpty ? nil : gone
+      if old.external > 0 { $0.learn(new.pictures) }
       $0.bundle?.lost = new.lost
       $0.bundle?.absent = new.absent
       $0.textRetry = nil
@@ -717,7 +726,6 @@ extension LibraryStore {
         unused = part.files.filter { now.files[$0.key] != nil }
         now.files.merge(part.files) { old, _ in old }
         now.pictures.formUnion(part.pictures)
-        now.external += part.external
         if !part.absent.isEmpty { now.absent = (now.absent ?? []).union(part.absent) }
         now.rest?.remove(n)
         if now.rest?.isEmpty == true { now.rest = nil }
@@ -796,18 +804,44 @@ extension LibraryStore {
     return Task.isCancelled ? (.cancelled, .cancelled, failed) : (stop, problem, failed)
   }
   // 只補缺的圖。room 是這一項的圖最多能占多少。
-  @discardableResult func pictures(_ id: String, room: Int64, later: Bool = false) async -> Trouble?
+  // urgent：使用者正在看這一篇，插到背景前面。
+  @discardableResult func pictures(_ id: String, room: Int64, later: Bool = false, urgent: Bool = false) async -> Trouble?
   {
+    let (gate, outside, resting, send, sendOutside) = (imageGate, outsideGate, resting, fetch, fetchOutside)
+    if urgent {
+      await gate.favor(id)
+      await outside.favor(id)
+    }
+    defer {
+      if urgent {
+        Task {
+          await gate.unfavor(id)
+          await outside.unfavor(id)
+        }
+      }
+    }
     // 同一項已經有人在抓：等它存好，再看還缺什麼。不然同一張會存兩份，多的清不掉。
     while picturing[id] != nil { await withCheckedContinuation { picturing[id]?.append($0) } }
-    guard let env, let content = records[id]?.bundle, !content.wanted.isEmpty else { return nil }
+    guard let env, records[id]?.bundle?.lacksPictures == true else { return nil }
     picturing[id] = []
     defer { picturing.removeValue(forKey: id)?.forEach { $0.resume() } }
-    let (gate, send) = (imageGate, fetch)
-    let job = Pictures(root: env.root, room: room, fetch: { try await gate.run($0, send) })
+    // 舊紀錄只有張數：輪到它抓圖時才從手機裡的內文找網址，打開 App 不用等。
+    if let old = records[id]?.bundle, old.external > 0, let found = await old.outsidePictures(root: env.root) {
+      update([id], later: later) {
+        guard $0.bundle?.folder == old.folder else { return }
+        $0.learn(found)
+      }
+    }
+    guard let content = records[id]?.bundle, !content.wanted.isEmpty else { return nil }
+    let job = Pictures(root: env.root, room: room) { path in
+      guard Outside.isOutside(path) else { return try await gate.run(path, owner: id, send) }
+      return try await outside.run(path, owner: id) { try await resting.run($0, sendOutside) }
+    }
     hold(content.folder)
     defer { release(content.folder) }
-    let result = await job.run(content)
+    let result = await job.run(content) { files in
+      self.landed(id, content.folder, files, later: later)
+    }
     let saved = update([id], later: later) {
       guard $0.bundle?.folder == content.folder else { return }
       // 等的時候可能有別人也補了東西，只加自己的。
@@ -830,6 +864,13 @@ extension LibraryStore {
       return .storage
     }
     return result.trouble
+  }
+  private func landed(_ id: String, _ folder: String, _ files: [String: Content.File], later: Bool) -> Bool {
+    update([id], later: later) {
+      guard $0.bundle?.folder == folder else { return }
+      $0.bundle?.files.merge(files) { old, _ in old }
+      $0.images = $0.bundle?.imageState ?? .none
+    }
   }
   private func wantsImages(_ row: Record) -> Bool {
     guard wifi, row.visible else { return false }
@@ -863,14 +904,14 @@ extension LibraryStore {
     guard await fillTexts() else { return }
     // 照順序往下分空間，分完就停。排在後面、已經在手機裡的，等一下由 evict 讓位。
     let order = ranked()
-    let total = order.filter { wantsImages($0) && $0.bundle?.wanted.isEmpty == false }.count
+    let total = order.filter { wantsImages($0) && $0.bundle?.lacksPictures == true }.count
     var room = policy.limitBytes
     for row in order where keepsText(row) { room -= row.bundle?.usage.text ?? 0 }
     var done = 0
     var streak = Streak()
     for id in order.map(\.entry.id) {
       guard let row = records[id], let content = row.bundle else { continue }
-      if wantsImages(row), !content.wanted.isEmpty, row.imageRetry?.waits != true {
+      if wantsImages(row), content.lacksPictures, row.imageRetry?.waits != true {
         guard status.link == .online, !Task.isCancelled else { return }
         fillPhase = .images(done: done, total: total)
         showPhase()

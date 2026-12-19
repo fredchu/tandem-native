@@ -74,7 +74,7 @@ struct Content: Codable, Sendable, Equatable {
   var pictures = Set<String>()
   var broken: Set<String>?  // 伺服器給不出來的圖，整篇重新核對時才再試
   var shaky: Set<String>?  // 上次暫時抓不到的圖，下次排後面
-  var external = 0
+  var external = 0  // 舊版只記了外站圖的張數；大於零表示網址還沒從內文找出來
   var cover: String?
   func url(_ path: String, root: URL) -> URL? {
     files[path].map { root.appendingPathComponent(folder + "/" + $0.name) }
@@ -93,13 +93,30 @@ struct Content: Codable, Sendable, Equatable {
   }
   // 樣式與字型已經有了或問過了，不必再抓。
   var settled: Set<String> { Set(files.keys).union(absent ?? []) }
-  var imageState: LocalState { rest == nil && missing == 0 ? .complete : .partial }
+  // 外站圖試過抓不到的不擋。
+  var imageState: LocalState {
+    let tried = (broken ?? []).union(shaky ?? []).filter(Outside.isOutside)
+    return rest == nil && external == 0 && pictures.subtracting(files.keys).subtracting(tried).isEmpty ? .complete : .partial
+  }
   var missing: Int { pictures.subtracting(files.keys).count }
   // 封面不在內文裡，缺了不算缺圖。
   var missingInText: Int { pictures.subtracting(files.keys).subtracting([cover].compactMap { $0 }).count }
   var wanted: [String] {
     let left = pictures.subtracting(files.keys).subtracting(broken ?? []).sorted()
     return left.filter { shaky?.contains($0) != true } + left.filter { shaky?.contains($0) == true }
+  }
+  var lacksPictures: Bool { external > 0 || !wanted.isEmpty }
+  // 從手機裡的內文找出外站圖。文章在 /api/md/，書在 /api/doc/。讀不到就回 nil，下次再找。
+  @concurrent func outsidePictures(root: URL) async -> Set<String>? {
+    struct Document: Decodable { var html: String }
+    var found = Set<String>()
+    for path in files.keys where path.hasPrefix("/api/md/") || path.hasPrefix("/api/doc/") {
+      guard let url = url(path, root: root), let data = try? Data(contentsOf: url),
+        let doc = try? JSONDecoder().decode(Document.self, from: data)
+      else { return nil }
+      found.formUnion(Outside.images(in: doc.html))
+    }
+    return found
   }
   var usage: StorageUsage {
     var u = StorageUsage()
@@ -116,7 +133,6 @@ typealias Fetch = @Sendable (String) async throws -> Data
 struct Part: Sendable {
   var files = [String: Content.File]()
   var pictures = Set<String>()
-  var external = 0
   var absent = Set<String>()
 }
 
@@ -162,8 +178,6 @@ struct Writer: Sendable {
           } else {
             part.pictures.insert(path)
           }
-        } else if path.hasPrefix("http") {
-          part.external += 1
         }
       }
     }
@@ -172,6 +186,7 @@ struct Writer: Sendable {
     guard !doc.html.isEmpty else { throw NoText() }
     part.files[path] = try save(path, bytes)
     scan(doc.html)
+    part.pictures.formUnion(Outside.images(in: doc.html))
     scan(doc.inline ?? "")
     for style in doc.styles ?? [] where !known.contains(style) && part.files[style] == nil {
       guard let css = try await extra(style) else {
@@ -255,7 +270,6 @@ struct Download: Sendable {
         if !part.absent.isEmpty { result.absent = (result.absent ?? []).union(part.absent) }
         result.files.merge(part.files) { old, _ in old }
         result.pictures.formUnion(part.pictures)
-        result.external += part.external
       }
     }
     // 一章都沒拿到就是沒成功。例外：先抓的那章真的缺內文，別章還沒問。
@@ -271,6 +285,7 @@ struct Download: Sendable {
     // 內文沒變就沿用原來那份，只換書目細節與畫線。
     if let previous, previous.rest == nil, result.rest == nil,
       previous.pictures == result.pictures
+        || previous.external > 0 && previous.pictures == result.pictures.filter({ !Outside.isOutside($0) })
     {
       let meta: Set<String> = [itemPath, marks]
       let body = result.files.filter { !meta.contains($0.key) }
@@ -321,13 +336,16 @@ struct Pictures: Sendable {
     var trouble: Trouble?
   }
   // 四張同時抓，但照順序收：空間分給排在前面的，放不下就停。
-  @concurrent func run(_ content: Content) async -> Result {
+  // landed：大約每秒把抓好的先登記，畫面才會一批一批出現，中途被收掉也不會白抓。回傳 false 表示存不進去。
+  @concurrent func run(_ content: Content, landed: @MainActor ([String: Content.File]) -> Bool) async -> Result {
     let wanted = content.wanted
     let folder = root.appendingPathComponent(content.folder)
     var result = Result()
     var used = content.usage.images
     var streak = Streak()
     var answered = false
+    var problem: Trouble?
+    var last = ContinuousClock.now
     await withTaskGroup(of: (Int, Swift.Result<Data, Error>).self) { group in
       var ready = [Int: Swift.Result<Data, Error>]()
       var next = 0
@@ -357,28 +375,46 @@ struct Pictures: Sendable {
               group.cancelAll()
               return
             }
-            let name = UUID().uuidString + "." + URL(fileURLWithPath: path).pathExtension.prefix(8)
+            let outside = Outside.isOutside(path)
+            let type = outside ? Outside.kind(bytes) : String(URL(fileURLWithPath: path).pathExtension.prefix(8))
+            guard let type else { throw ReaderError.unreadable }
+            let name = UUID().uuidString + "." + type
             try bytes.write(to: folder.appendingPathComponent(name), options: .atomic)
             result.files[path] = .init(name: name, bytes: size, image: true)
             used += size
-            answered = true
+            if !outside { answered = true }
           } catch {
             trouble = Trouble(error)
             switch trouble {
             case .content:
               result.broken.insert(path)
-              answered = true
+              if !Outside.isOutside(path) { answered = true }
             case .cancelled, .identity, .storage: break
             default: result.shaky.insert(path)
             }
           }
-          if streak.add(trouble) {
-            result.trouble = trouble
-            group.cancelAll()
-            return
+          // 外站的好壞跟我們的伺服器無關，不拿來判斷連線。
+          if Outside.isOutside(path), trouble != .cancelled, trouble != .storage {
+            trouble = nil
+          } else {
+            problem = trouble
+            if streak.add(trouble) {
+              result.trouble = trouble
+              group.cancelAll()
+              return
+            }
           }
           // 一張都沒拿到，也算這一篇沒成功。
-          if turn == wanted.count, !answered { result.trouble = trouble }
+          if turn == wanted.count, !answered { result.trouble = problem }
+          if !result.files.isEmpty, ContinuousClock.now - last > .seconds(1) {
+            guard await landed(result.files) else {
+              result.trouble = .storage
+              group.cancelAll()
+              return
+            }
+            result.files = [:]
+            last = .now
+          }
         }
         launch()
       }

@@ -117,6 +117,17 @@ struct Record: Codable, Sendable, Equatable {
   }
 }
 
+extension Record {
+  // 舊紀錄的外站圖網址找到了。
+  mutating func learn(_ pictures: Set<String>) {
+    bundle?.pictures.formUnion(pictures)
+    bundle?.external = 0
+    images = bundle?.imageState ?? .none
+    need = nil
+    imageRetry = nil
+  }
+}
+
 // 單篇出錯時記下何時再試。第一次下回同步就再試，之後一分、四分、十六分……最久一天。
 struct Retry: Codable, Sendable, Equatable {
   var count = 0
@@ -264,16 +275,50 @@ struct Streak {
     running < (count == 0 ? Gate.width : Self.limit - count)
   }
 }
-// 同時最多四個請求，先來先走。
+// 同時最多四個請求，先來先走。正在看的那一篇可以插隊；perSite 是同一個外站最多同時幾個。
 actor Gate {
   static let width = 4
-  private var free = Gate.width
-  private var waiting = [CheckedContinuation<Void, Never>]()
-  func run(_ path: String, _ fetch: Fetch) async throws -> Data {
-    if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
-    defer { if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() } }
+  private struct Waiter {
+    let owner: String, site: String, go: CheckedContinuation<Void, Never>
+  }
+  private let perSite: Int
+  private var running = 0
+  private var busy = [String: Int]()
+  private var first: String?
+  private var waiting = [Waiter]()
+  init(perSite: Int = Gate.width) { self.perSite = perSite }
+  // 讓這一篇先走。後來打開的蓋掉先前的。
+  func favor(_ owner: String) { first = owner }
+  func unfavor(_ owner: String) {
+    if first == owner { first = nil }
+    admit()
+  }
+  func run(_ path: String, owner: String = "", _ fetch: Fetch) async throws -> Data {
+    let site = Outside.isOutside(path) ? Outside.site(path) : ""
+    await withCheckedContinuation {
+      waiting.append(Waiter(owner: owner, site: site, go: $0))
+      admit()
+    }
+    defer {
+      running -= 1
+      busy[site]! -= 1
+      admit()
+    }
     try Task.checkCancellation()
     return try await fetch(path)
+  }
+  private func admit() {
+    func open(_ w: Waiter) -> Bool { busy[w.site, default: 0] < perSite }
+    while running < Gate.width {
+      var next = waiting.firstIndex { $0.owner == first && open($0) }
+      // 插隊的那篇還在抓時，別篇先等；它沒有東西在路上了才輪到別篇。
+      if next == nil, first == nil || running == 0 { next = waiting.firstIndex(where: open) }
+      guard let next else { return }
+      let one = waiting.remove(at: next)
+      running += 1
+      busy[one.site, default: 0] += 1
+      one.go.resume()
+    }
   }
 }
 final class Transport: NSObject, URLSessionTaskDelegate {
