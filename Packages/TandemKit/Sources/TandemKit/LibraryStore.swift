@@ -7,6 +7,7 @@ public final class LibraryStore {
   public private(set) var items: [LibraryItem] = []
   public private(set) var isLoaded = false
   public private(set) var status = SyncStatus()
+  public let playback: PlaybackController
   @ObservationIgnored var records: [String: Record] = [:]
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
@@ -36,19 +37,26 @@ public final class LibraryStore {
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
   public init(environment: TandemEnvironment) {
+    playback = PlaybackController()
     env = environment
     put = { path, body in _ = try await Transport.send(environment, path, body) }
     fetch = { try await Transport.send(environment, $0) }
   }
-  private init(items: [LibraryItem], status: SyncStatus) {
+  private init(
+    items: [LibraryItem], status: SyncStatus,
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter])
+  ) {
+    playback = PlaybackController(preview: (items, audio))
     self.items = items
     self.status = status
     isLoaded = true
   }
-  public static func preview(_ items: [LibraryItem], status: SyncStatus = SyncStatus())
-    -> LibraryStore
-  {
-    LibraryStore(items: items, status: status)
+  /// audio：示範用的字幕與章節。播放時不出聲，時間照樣往前走。
+  public static func preview(
+    _ items: [LibraryItem], status: SyncStatus = SyncStatus(),
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter]) = { _ in ([], []) }
+  ) -> LibraryStore {
+    LibraryStore(items: items, status: status, audio: audio)
   }
   public func start() {
     if monitor == nil, env != nil {
