@@ -2,30 +2,355 @@ import Foundation
 import Observation
 import WebKit
 
-// D 席接手實作；公開簽名是交接介面，不可自行更動。
+struct WeakReader { weak var session: ReaderSession? }
+
 @MainActor @Observable
 public final class ReaderSession {
-    public let item: LibraryItem
-    public let chapters: [Chapter]
-    public private(set) var chapter = 0
-    public private(set) var overall = 0.0
-    public private(set) var remaining: TimeInterval = 0
-    public private(set) var conflict: RemotePosition?
-    public private(set) var missingImages = 0
-    public private(set) var isReady = false
-    public private(set) var failure: ReaderError?
-    public let webView: WKWebView
-    public var onTap: (@MainActor (ReaderTap) -> Void)?
-    public var onScroll: (@MainActor (ReaderScroll) -> Void)?
+  public let item: LibraryItem
+  public let chapters: [Chapter]
+  public private(set) var chapter = 0
+  public private(set) var overall = 0.0
+  public private(set) var remaining: TimeInterval = 0
+  public private(set) var conflict: RemotePosition?
+  public private(set) var missingImages = 0
+  public private(set) var isReady = false
+  public private(set) var failure: ReaderError?
+  public let webView: WKWebView
+  public var onTap: (@MainActor (ReaderTap) -> Void)?
+  public var onScroll: (@MainActor (ReaderScroll) -> Void)?
 
-    init(item: LibraryItem, chapters: [Chapter], webView: WKWebView) {
-        self.item = item
-        self.chapters = chapters
-        self.webView = webView
+  // 開啟時準備好的東西，之後不變。
+  struct Book: Sendable {
+    var detail: Detail
+    var itemData: Data, marksData: Data
+    var content: Content
+  }
+  @ObservationIgnored private var store: LibraryStore?
+  @ObservationIgnored private var book: Book?
+  @ObservationIgnored private var local: LocalReader?
+  @ObservationIgnored private var style: ReaderStyle?
+  @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
+  @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
+  @ObservationIgnored private var lastPush = Date.distantPast
+  @ObservationIgnored private var closed = false
+  @ObservationIgnored private var documentLength = 0
+
+  init(item: LibraryItem, chapters: [Chapter], webView: WKWebView) {
+    self.item = item
+    self.chapters = chapters
+    self.webView = webView
+  }
+
+  convenience init(store: LibraryStore, root: URL, row: Record, item: LibraryItem, book: Book) {
+    let local = LocalReader(content: book.content, root: root)
+    self.init(
+      item: item,
+      chapters: book.detail.chapters.enumerated().map { i, c in
+        Chapter(index: i, title: c.title, subs: (c.subs ?? []).map { .init(id: $0.id, title: $0.title) })
+      },
+      webView: local.makeView())
+    self.store = store
+    self.book = book
+    self.local = local
+    store.hold(book.content.folder)
+    store.readers[item.id] = WeakReader(session: self)
+    // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
+    let remote = row.entry.progress
+    let full = book.detail.progress?.at == remote?.at ? book.detail.progress : nil
+    position = complete(row.local ?? (remote?.off == nil ? full ?? remote : remote))
+    chapter = min(max(0, position?.ch ?? 0), max(0, chapters.count - 1))
+    show(overall: position?.all ?? 0)
+    refresh(row)
+    local.loaded = { [weak self] in self?.begin() }
+    local.received = { [weak self] in self?.receive($0) }
+    local.terminated = { [weak self] in
+      // 系統收掉網頁程序時整頁重來，回到最後位置。
+      guard let self else { return }
+      isReady = false
+      self.local?.load(webView)
     }
+    local.load(webView)
+  }
 
-    public func apply(_ style: ReaderStyle) {}
-    public func go(chapter: Int, anchor: String? = nil) {}
-    public func resolve(_ choice: ConflictChoice) {}
-    public func close() async {}
+  isolated deinit {
+    if !closed, let book { store?.release(book.content.folder) }
+  }
+
+  public func apply(_ style: ReaderStyle) {
+    guard style != self.style else { return }
+    self.style = style
+    if isReady { call("reader.apply(style)", ["style": json(style)]) }
+  }
+
+  public func go(chapter: Int, anchor: String? = nil) {
+    guard chapters.indices.contains(chapter) else { return }
+    call("await reader.jump(n, null, anchor)", ["n": chapter, "anchor": anchor ?? NSNull()])
+  }
+
+  public func resolve(_ choice: ConflictChoice) {
+    guard let store, let remote = store.records[id]?.conflict else { return }
+    store.choose(id, choice)
+    if choice == .there, let target = complete(remote) {
+      position = target
+      moved = false
+      chapter = min(max(0, target.ch), max(0, chapters.count - 1))
+      show(overall: target.all ?? 0)
+      // 書目給的位置只到百分比，到了之後要把量到的字記下來。
+      if isReady {
+        call(
+          "await reader.jump(pos.ch, pos, null, mark)",
+          ["pos": json(target), "mark": remote.off == nil])
+      }
+    }
+    Task { await store.flush() }
+  }
+
+  /// 存最後位置並放開檔案。畫面離開時呼叫一次，之後這個工作階段不再記錄進度。不等網路。
+  public func close() async {
+    guard !closed, let store else { return }
+    // 剛捲完就離開時，再量一次。畫面已經拆掉就用最後量得到的位置。
+    if moved, isReady, webView.window != nil, webView.bounds.width > 0, webView.bounds.height > 0 {
+      await measure()
+      guard !closed else { return }
+    }
+    save()
+    closed = true
+    local?.received = nil
+    if let book { store.release(book.content.folder) }
+    Task { await store.flush() }
+  }
+
+  // ---------- 內部 ----------
+
+  // 讀到一半換版時，進度記到新的那一項。
+  private var id: String { store?.currentID(for: item.id) ?? item.id }
+
+  private func begin() {
+    guard let book else { return }
+    var arguments: [String: Any] = [
+      "marks": object(book.marksData) ?? [], "pos": position.map(json) ?? NSNull(),
+      "style": style.map(json) ?? NSNull(),
+    ]
+    arguments["item"] = object(book.itemData) ?? NSNull()
+    let sent = style
+    Task {
+      do {
+        _ = try await webView.callAsyncJavaScript(
+          "await reader.start(item, marks, pos, style)", arguments: arguments,
+          contentWorld: .page)
+        isReady = true
+        if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
+        if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
+      } catch {
+        // 網頁程序被收掉也會走到這裡，那種情況會自己重來。
+        if (error as? WKError)?.code == .javaScriptExceptionOccurred { failure = .unreadable }
+      }
+    }
+  }
+
+  private func receive(_ message: [String: Any]) {
+    if let length = message["length"] as? Int { documentLength = length }
+    if let value = message["position"] as? [String: Any],
+      let data = try? JSONSerialization.data(withJSONObject: value),
+      let p = try? JSONDecoder().decode(Position.self, from: data)
+    {
+      position = p
+      chapter = p.ch
+      show(overall: p.all ?? 0)
+      if message["user"] as? Bool == true {
+        moved = true
+        save()
+        // 停下來就存本機；送出去最多二十秒一次，離開時再送一次。
+        if lastPush.timeIntervalSinceNow < -20 {
+          lastPush = .now
+          Task { await store?.flush() }
+        }
+      }
+    }
+    if let all = message["all"] as? Double { show(overall: all) }
+    switch message["scroll"] as? String {
+    case "down": moved = true; onScroll?(.down)
+    case "up": moved = true; onScroll?(.up)
+    case "top": moved = true; onScroll?(.top)
+    case "bottom": moved = true; onScroll?(.bottom)
+    default: break
+    }
+    if message["blank"] != nil { onTap?(.blank) }
+    if let link = (message["link"] as? String).flatMap(URL.init(string:)) { onTap?(.link(link)) }
+    if let image = (message["image"] as? String).flatMap(URL.init(string:)) {
+      // 交給畫面的是本機檔案。沒存的圖點了等於點空白。
+      onTap?(local?.file(for: image).map { .image($0) } ?? .blank)
+    }
+  }
+
+  private func measure() async {
+    let view = webView
+    let task = Task { () -> Void in
+      if let value = try? await view.callAsyncJavaScript(
+        "return JSON.stringify(reader.currentPos())", contentWorld: .page) as? String,
+        let p = try? JSONDecoder().decode(Position.self, from: Data(value.utf8)), !closed
+      { position = p }
+    }
+    // 網頁程序可能已經暫停，不為它卡住離開的動作。
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      var open = true
+      func finish() {
+        if open { open = false; done.resume() }
+      }
+      Task { await task.value; finish() }
+      Task { try? await Task.sleep(for: .milliseconds(300)); finish() }
+    }
+  }
+
+  private func save() {
+    guard moved, let position, let store else { return }
+    moved = false
+    store.read(id, position)
+  }
+
+  // 這一項的資料變了：新的衝突、補到的圖。
+  func refresh(_ row: Record) {
+    conflict = row.conflict.flatMap(complete).map {
+      RemotePosition(
+        chapter: $0.ch, chapterTitle: chapters.indices.contains($0.ch) ? chapters[$0.ch].title : "",
+        overall: $0.all ?? 0, at: Date(timeIntervalSince1970: Double($0.at) / 1000))
+    }
+    guard let folder = book?.content.folder, let content = row.bundle, content.folder == folder
+    else { return }
+    missingImages = content.missingInText + content.external
+    if local?.add(content) == true, isReady { images() }
+  }
+  private func images() { call("reader.images()", [:]) }
+
+  // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
+  func refine(_ p: Position) {
+    guard !moved, store?.records[id]?.local == nil, p != position else { return }
+    position = p
+    if isReady { call("await reader.jump(pos.ch, pos, null, false)", ["pos": json(p)]) }
+  }
+
+  // 書目只給章與全書百分比時，換算成章內比例。
+  private func complete(_ p: Position?) -> Position? {
+    guard var p, p.off == nil, p.frac == nil, let all = p.all, let book else { return p }
+    let sizes = book.detail.chapters.map { Double($0.chars ?? 0) }
+    let total = sizes.reduce(0, +)
+    if book.detail.kind == .epub, total > 0, sizes.indices.contains(p.ch), sizes[p.ch] > 0 {
+      p.frac = min(1, max(0, (all * total - sizes[..<p.ch].reduce(0, +)) / sizes[p.ch]))
+    } else {
+      p.frac = all
+    }
+    return p
+  }
+
+  // 還要多久：有聲音照聲音長度，沒有就照字數估，跟網頁版同一套。
+  private func show(overall value: Double) {
+    overall = value
+    guard let book else { return }
+    let left = max(0, 1 - value)
+    if let duration = item.audioDuration, duration > 0 {
+      remaining = duration * left
+    } else {
+      let chars = book.detail.chapters.reduce(0) { $0 + ($1.chars ?? 0) }
+      let speed = book.detail.lang == "zh" ? 500.0 : book.detail.lang == "bi" ? 700 : 1200
+      remaining = Double(chars > 0 ? chars : documentLength) * left / speed * 60
+    }
+  }
+
+  private func call(_ script: String, _ arguments: [String: Any]) {
+    let view = webView
+    Task { _ = try? await view.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page) }
+  }
+  private func json(_ value: some Encodable) -> Any {
+    (try? JSONEncoder().encode(value)).flatMap(object) ?? NSNull()
+  }
+  private func object(_ data: Data) -> Any? { try? JSONSerialization.jsonObject(with: data) }
+}
+
+extension LibraryStore {
+  public func openReader(_ oldID: String) async throws(ReaderError) -> ReaderSession {
+    let id = currentID(for: oldID)
+    guard let env, records[id] != nil else { throw .missing }
+    update(id) { $0.opened = .now }
+    var fresh = false
+    var book = await load(id, root: env.root)
+    if book == nil {
+      // 檔案不在或壞了：有網路就立刻抓這一項，不排隊。
+      if records[id]?.bundle != nil {
+        update(id) {
+          $0.bundle = nil
+          $0.text = .queued
+          $0.images = .none
+        }
+      }
+      guard status.link != .offline, records[id]?.visible == true else { throw .notOnDevice }
+      await cache(id)
+      book = await load(id, root: env.root)
+      fresh = true
+    }
+    guard let row = records[id], let book else {
+      throw records[id]?.text == .failed ? .unreadable : .notOnDevice
+    }
+    // 另一台比較新就先問，不自動跳。
+    if row.conflict == nil, let here = row.local, let there = row.entry.progress,
+      there.at > (row.baseAt ?? here.at), !there.samePlace(here)
+    {
+      update(id) { $0.conflict = there }
+    }
+    guard let row = records[id] else { throw .missing }
+    let session = ReaderSession(store: self, root: env.root, row: row, item: row.item, book: book)
+    let recheck = !fresh && (wifi || row.entry.kind == .md)
+    Task {
+      await checkRemote(id)
+      if wifi {
+        await pictures(id, room: .max)
+        await evict()
+      }
+      if recheck, status.link == .online { await cache(id) }
+    }
+    return session
+  }
+
+  private func load(_ id: String, root: URL) async -> ReaderSession.Book? {
+    guard let content = records[id]?.bundle else { return nil }
+    return await Task.detached {
+      guard content.valid(root: root), let file = content.url("/api/item/" + id, root: root),
+        let data = try? Data(contentsOf: file),
+        let detail = try? JSONDecoder().decode(Detail.self, from: data)
+      else { return nil }
+      let marks = content.files.keys.first { $0.hasPrefix("/api/marks/") }
+        .flatMap { content.url($0, root: root) }.flatMap { try? Data(contentsOf: $0) }
+      return .init(
+        detail: detail, itemData: data, marksData: marks ?? Data("[]".utf8), content: content)
+    }.value
+  }
+
+  // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
+  func read(_ id: String, _ position: Position) {
+    update(id) { row in
+      let base = row.baseAt ?? row.entry.progress?.at ?? 0
+      row.baseAt = base
+      row.local = position
+      row.local?.at = max(position.at, base + 1)  // 另一台的時鐘可能比較快
+      row.dead = false
+    }
+  }
+
+  // 打開時問伺服器有沒有更新的位置，背景進行。
+  func checkRemote(_ id: String) async {
+    guard status.link != .offline, let p = try? await remote("/api/progress/" + id),
+      let row = records[id]
+    else { return }
+    guard let here = row.local else {
+      if p.at >= (row.entry.progress?.at ?? 0) {
+        update(id) { $0.entry.progress = p }
+        readers[id]?.session?.refine(p)
+      }
+      return
+    }
+    if let known = row.conflict {
+      if p.at >= known.at, !p.samePlace(here) { update(id) { $0.conflict = p } }
+    } else if p.at > (row.baseAt ?? here.at), row.sent?.contains(p.at) != true, !p.samePlace(here) {
+      update(id) { $0.conflict = p }
+    }
+  }
 }

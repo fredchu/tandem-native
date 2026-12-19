@@ -1,6 +1,6 @@
 import Foundation
 
-// 兩席的交接介面：畫面只認得這些型別。要改先講，改的人是 U 席。
+// 兩席的交接介面：畫面只認得這些型別。要改先講，由協調席裁決、D 席修改。
 
 public enum ItemKind: String, Codable, Sendable { case md, epub, audio }
 
@@ -59,7 +59,7 @@ public struct SyncStatus: Equatable, Sendable {
         case texts(done: Int, total: Int)
         case images(done: Int, total: Int)
     }
-    public enum Link: Equatable, Sendable { case unknown, online, offline, unauthorized }
+    public enum Link: Equatable, Sendable { case unknown, online, offline, unauthorized, serverError }
 
     public var phase: Phase = .idle
     public var link: Link = .unknown
@@ -115,4 +115,22 @@ public struct ReaderStyle: Equatable, Codable, Sendable {
     public var topInset = 0.0
     public var bottomInset = 0.0
     public init() {}
+}
+
+public struct StoragePolicy: Equatable, Codable, Sendable {
+  public enum Images: Equatable, Codable, Sendable { case none, days(Int), all }
+  public var images: Images
+  public var limitBytes: Int64
+  public init(images: Images = .days(30), limitBytes: Int64 = 2_000_000_000) {
+    self.images = images
+    self.limitBytes = limitBytes
+  }
+}
+public struct StorageUsage: Equatable, Sendable {
+  public var text: Int64, images: Int64, audio: Int64
+  public init(text: Int64 = 0, images: Int64 = 0, audio: Int64 = 0) {
+    self.text = text
+    self.images = images
+    self.audio = audio
+  }
 }

@@ -1,0 +1,1 @@
+{"private":true,"type":"module","scripts":{"test":"node --test test.mjs","build":"node build.mjs"},"devDependencies":{"playwright":"1.61.1","esbuild":"0.28.2","opencc-js":"1.4.2"}}

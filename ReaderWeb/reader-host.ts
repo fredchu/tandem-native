@@ -1,0 +1,193 @@
+import {Book,getS2T,type Item} from './upstream/src/reader/engine'
+const host=document.querySelector('main')!,root=document.querySelector('article')!
+let book:Book, loading=true, lastGood:any=null, previous=0, length=0
+let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
+let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
+const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
+const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
+function overall(frac:number){
+  const {item,ch}=book
+  const sum=(chapters:Item['chapters'])=>chapters.reduce((a,c)=>a+(c.chars||0),0)
+  const total=sum(item.chapters)
+  return item.kind==='epub'&&total?Math.min(1,(sum(item.chapters.slice(0,ch))+frac*(item.chapters[ch]?.chars||0))/total):frac
+}
+// 畫面拆掉時內文卡還留著舊大小，要連視窗一起看，不然會量出錯的位置
+const measurable=()=>host.isConnected&&innerWidth>0&&innerHeight>0&&host.clientWidth>0&&host.clientHeight>0
+function currentPos(){
+  if(loading||!measurable())return lastGood
+  const {item,ch}=book
+  const {off,ctx,frac}=book.topPos()
+  const all=overall(frac)
+  const p:any={ch,off,ctx,frac,all,at:Date.now()}
+  if(item.audio){
+    const i=book.topCue()
+    if(i>=0){p.cue=i;p.sec=book.cues[i].start}
+  }
+  return lastGood=p
+}
+function applyFlow(){
+  book.stopAnim()
+  document.body.dataset.flow=book.flow='y'
+  const vertical=[root,root.querySelector('p')||root].some(el=>getComputedStyle(el).writingMode.includes('vertical'))
+  document.body.dataset.flow=book.flow=vertical?'vrl':'y'
+  book.padCols()
+  book.clip()
+}
+// 程式自己捲的不算閱讀：記下捲到哪，等一下收到同一處的捲動事件就略過
+function hush(){
+  quiet=[host.scrollTop,host.scrollLeft]
+  size=[host.clientWidth,host.clientHeight]
+  previous=book.frac
+}
+function place(pos:any){
+  const el=pos?.anchor&&root.querySelector(`[id="${CSS.escape(pos.anchor)}"]`)
+  const range=pos?.cue!=null&&book.hasCue(pos.cue)?book.highlight(pos.cue):null
+  if(el){
+    const r=document.createRange()
+    r.selectNodeContents(el)
+    book.scrollToRange(r,'top',false)
+  }
+  else if(pos?.off!=null)book.scrollToOff(pos.off)
+  else if(range)book.scrollToRange(range,'center',false)
+  else if(pos?.frac!=null)book.frac=pos.frac
+  pin()
+  hush()
+}
+// 引擎用相對捲動。iOS 在同一幀剛重排時會把那段距離套用兩次，最後改用絕對位置蓋過去
+function pin(){
+  for(const axis of ['scrollTop','scrollLeft'] as const){
+    const to=host[axis]
+    if(!to)continue
+    host[axis]=to-Math.sign(to)
+    host[axis]=to
+  }
+}
+// 內文的圖與字型都在本機，等它們排好再定位，不然位置會被推走
+function settled(){
+  const images=[...root.querySelectorAll('img')].map(img=>{
+    img.loading='eager'
+    return img.complete?null:new Promise(done=>{
+      img.addEventListener('load',done,{once:true})
+      img.addEventListener('error',done,{once:true})
+    })
+  })
+  return Promise.race([Promise.all([document.fonts.ready,...images]),sleep(1000)])
+}
+async function openAt(n:number,pos:any){
+  loading=true
+  const mine=++turn
+  if(!await book.show(n)||!root.isConnected)return false
+  await settled()
+  if(mine!==turn)return false
+  applyFlow()
+  book.resetScroll()
+  book.paintMarks()
+  length=book.ix?.T.length??0
+  target=pos
+  touched=false
+  lastGood={...(pos??{frac:0}),ch:n,at:pos?.at??Date.now()}
+  delete lastGood.anchor
+  place(pos)
+  loading=false
+  return true
+}
+function moved(){
+  const position=currentPos()
+  if(position)post({position,user:true})
+}
+// user＝這次移動算閱讀進度
+async function jump(n:number,pos:any,anchor?:string|null,user=true){
+  clearTimeout(timer)
+  const to=anchor?{...pos,anchor}:pos
+  if(n===book.ch&&!loading){
+    if(!to)book.resetScroll()
+    target=to
+    touched=false
+    place(to)
+  }
+  else if(!await openAt(n,to))return
+  post({position:currentPos(),length,user})
+}
+// 目前的字，不帶聲音段落，免得重排時把底色畫到別句
+const here=()=>({...lastGood,cue:null})
+// 版面變了：還沒開始讀就回到原定位置，讀了就回到最後讀到的字
+function restore(){
+  const p=touched?here():target
+  applyFlow()
+  place(p)
+}
+let look=''
+function apply(style:any){
+  const html=document.documentElement
+  html.dataset.theme=style.theme
+  for(const [key,value] of Object.entries({fs:style.fontSize+'px',lh:String(style.lineHeight),top:style.topInset+'px',bottom:style.bottomInset+'px'}))
+    html.style.setProperty('--'+key,value)
+  const next=style.fontSize+' '+style.lineHeight
+  if(book&&!loading&&next!==look)restore()
+  look=next
+}
+;(window as any).reader={
+  async start(item:Item,marks:any[],pos:any,style?:any){
+    loading=true
+    if(style)apply(style)
+    book=new Book(item,host,root,document.querySelector('#styles')!)
+    book.marks=marks
+    if(item.settings?.s2t??item.simplified)book.s2t=await getS2T()
+    await book.loadCues()
+    if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
+  },
+  jump,apply,currentPos,
+  // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
+  images(){
+    for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){
+      if(!img.src.startsWith('tandem:'))continue
+      img.addEventListener('load',()=>{
+        const before=img.getBoundingClientRect().height
+        img.classList.remove('broken')
+        const after=img.getBoundingClientRect()
+        if(touched&&book.flow==='y'&&after.top<host.getBoundingClientRect().top){
+          host.scrollTop+=after.height-before
+          hush()
+        }
+      },{once:true})
+      img.src=img.src
+    }
+  },
+  sample(f:number){book.frac=f;return currentPos()}
+}
+host.addEventListener('scroll',()=>{
+  // 大小剛變時的捲動是版面擠出來的，不是使用者
+  if(loading||!measurable()||size[0]!==host.clientWidth||size[1]!==host.clientHeight)return
+  if(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)return
+  quiet=[NaN,NaN]
+  touched=true
+  const f=book.frac
+  post({all:overall(f),scroll:f<=0?'top':f>=.999?'bottom':f>previous?'down':'up'})
+  previous=f
+  clearTimeout(timer)
+  timer=window.setTimeout(()=>{
+    if(book.flow==='vrl')book.clip()
+    moved()
+  },150)
+})
+new ResizeObserver(()=>{
+  const [w,h]=[host.clientWidth,host.clientHeight]
+  if(loading||!measurable()||(w===size[0]&&h===size[1]))return
+  // 橫排只有高度變（工具列收放）時文字不會重排，不必動
+  if(w===size[0]&&size[1]&&book.flow==='y'){size=[w,h];return}
+  restore()
+}).observe(host)
+host.addEventListener('load',()=>{if(!loading&&!touched)place(target)},true)
+host.addEventListener('click',event=>{
+  event.preventDefault()
+  if(loading||getSelection()?.isCollapsed===false)return
+  const el=event.target as HTMLElement
+  const img=el.closest('img'),link=el.closest('a')
+  const href=link?.getAttribute('href')??''
+  if(link?.hasAttribute('data-ch'))void jump(Number(link.getAttribute('data-ch')),null,href.slice(1))
+  else if(href.startsWith('#')&&href.length>1)void jump(book.ch,here(),href.slice(1))
+  else if(img)post({image:img.src})
+  else if(/^(https?|mailto):/i.test(href))post({link:href})
+  else post({blank:true})
+})
+host.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement)e.target.classList.add('broken')},true)
