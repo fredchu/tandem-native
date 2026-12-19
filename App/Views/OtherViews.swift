@@ -40,6 +40,7 @@ struct HomeView: View {
                 }
             }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
+            .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: reading + arrivals) } }
         }
         .sheet(isPresented: $showsSettings) { SettingsView() }
@@ -49,8 +50,8 @@ struct HomeView: View {
         if !items.isEmpty {
             Section {
                 ForEach(items) { item in
-                    NavigationLink(value: item.id) { ItemRow(item: item) }
-                        .navigationLinkIndicatorVisibility(.hidden)
+                    ItemLink(item: item)
+                        
                         .contextMenu { ItemMenu(item: item) }
                         .tapeRow()
                 }
@@ -206,8 +207,7 @@ struct SearchView: View {
         let hits = Shelving.search(store.items, query)
         NavigationStack {
             List(hits) { item in
-                NavigationLink(value: item.id) { ItemRow(item: item) }
-                    .navigationLinkIndicatorVisibility(.hidden).contextMenu { ItemMenu(item: item) }
+                ItemLink(item: item).contextMenu { ItemMenu(item: item) }
                     .tapeRow()
             }
             .tapeList()
@@ -218,6 +218,7 @@ struct SearchView: View {
                 } else if hits.isEmpty { ContentUnavailableView("找不到符合的項目", systemImage: "magnifyingglass", description: Text("試試少打幾個字，或換個關鍵字。")) }
             }
             .tapeTitle("搜尋")
+            .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: hits) } }
         }
         .searchable(text: $query, prompt: "書名、作者、來源")

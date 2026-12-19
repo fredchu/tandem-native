@@ -124,6 +124,8 @@ nonisolated final class ReaderTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         sleep(2)
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, window.height, "畫面沒有轉過去")
         shot("readerLandscape")
         XCTAssertTrue(app.buttons["目錄"].isHittable)
     }
@@ -170,6 +172,22 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertNotEqual(app.navigationBars.firstMatch.identifier, here)
         app.navigationBars.buttons.firstMatch.tap() // 返回是回清單，不是回上一篇
         XCTAssertTrue(app.buttons["group.all"].waitForExistence(timeout: 5))
+    }
+
+    // 短文：先推一點點，收起兩條列之後整篇剛好裝得下，也要給下一篇
+    @MainActor func testShortArticleStillOffersNext() async throws {
+        try await launch()
+        app.tabBars.buttons["文章"].tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-' AND label CONTAINS '晨讀'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        first.tap()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 10))
+        sleep(1)
+        for _ in 0 ..< 12 where !app.buttons["reader.next"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            usleep(700_000)
+        }
+        XCTAssertTrue(app.buttons["reader.next"].waitForExistence(timeout: 3))
     }
 
     @MainActor func testOfflineOpensSavedAndExplainsMissing() async throws {

@@ -91,6 +91,7 @@ nonisolated final class ListStaysTests: XCTestCase {
             sleep(2)
             shot(name)
             let w = app.windows.firstMatch.frame.width
+            XCTAssertGreaterThan(w, app.windows.firstMatch.frame.height, "畫面沒有轉過去")
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-'")).allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX >= 0 && $0.frame.maxX <= w }!.frame
             let strip = app.scrollViews["groupStrip"].frame, title = app.navigationBars.staticTexts["文章"].frame
             print("AUDIT|橫向|列 \(row) 分組列 \(strip) 標題 \(title) 寬 \(w)")

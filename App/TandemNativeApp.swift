@@ -4,10 +4,21 @@ import TandemKit
 
 @main
 struct TandemNativeApp: App {
-    @State private var store = Self.makeStore()
+    @State private var store: LibraryStore
+    @State private var playback: Playback
     @State private var settings = AppSettings(defaults: Self.defaults)
     @State private var appearance = SystemAppearance()
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        let store = Self.makeStore()
+        _store = State(initialValue: store)
+        #if DEBUG
+        _playback = State(initialValue: CommandLine.arguments.contains("-demo") || CommandLine.arguments.contains("-playing") ? DemoPlayback.make(store.items) : Playback())
+        #else
+        _playback = State(initialValue: Playback())
+        #endif
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -20,6 +31,7 @@ struct TandemNativeApp: App {
                 #endif
             }
                 .environment(store)
+                .environment(playback)
                 .environment(settings)
                 .environment(\.palette, Palette(settings.themeID(systemDark: appearance.isDark)))
                 .environment(\.colorScheme, .dark)

@@ -4,6 +4,7 @@ import TandemKit
 struct ItemRow: View {
     let item: LibraryItem
     var showsSource = true
+    @Environment(Playback.self) private var playback
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
 
@@ -14,7 +15,7 @@ struct ItemRow: View {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
                 if !size.isAccessibilitySize { Spacer(minLength: 0) }
                 if let c = item.conflictWords { Text(c).font(.caption) }
-                if let mark = item.mark { StateMark(kind: mark) }
+                if let mark { StateMark(kind: mark) }
             }
             .foregroundStyle(palette.tapeDim)
             Text(item.title)
@@ -30,6 +31,8 @@ struct ItemRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
     }
+
+    private var mark: StateMarkKind? { playback.isCurrent(item.id) ? (playback.isPlaying ? .playing : .paused) : item.mark }
 
     private var metadata: [String] {
         var p: [String] = []
@@ -52,7 +55,19 @@ struct ItemRow: View {
         return text
     }
 
-    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + [item.conflictWords, item.mark?.label].compactMap(\.self)).joined(separator: "，") }
+    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + [item.conflictWords, mark?.label].compactMap(\.self)).joined(separator: "，") }
+}
+
+// 點列打開閱讀；右邊的播放鍵在原地播，不離開清單
+struct ItemLink: View {
+    let item: LibraryItem
+    var showsSource = true
+    var body: some View {
+        HStack(spacing: 4) {
+            NavigationLink(value: item.id) { ItemRow(item: item, showsSource: showsSource) }.navigationLinkIndicatorVisibility(.hidden)
+            RowPlay(item: item)
+        }
+    }
 }
 
 // 三張清單（文章、在讀、搜尋）共用的疏密
@@ -115,7 +130,13 @@ extension Duration {
 struct ItemMenu: View {
     let item: LibraryItem
     @Environment(LibraryStore.self) private var store
+    @Environment(Playback.self) private var playback
     var body: some View {
+        if playback.enabled, item.audioDuration != nil {
+            Button("播放", systemImage: "play") { playback.play(item) }
+            Button("移除音檔", systemImage: "trash", role: .destructive) { playback.cancelDownload(item.id) }
+            Divider()
+        }
         Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
         Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id) }
         if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id) } }
@@ -137,8 +158,7 @@ struct ItemList: View {
                 ForEach(group.sections) { section in
                     Section {
                         ForEach(section.items) { item in
-                            NavigationLink(value: item.id) { ItemRow(item: item, showsSource: group.id == ItemGroup.all) }
-                                .navigationLinkIndicatorVisibility(.hidden)
+                            ItemLink(item: item, showsSource: group.id == ItemGroup.all)
                                 .contextMenu { ItemMenu(item: item) }
                                 .tracked(item.id, visible, margin: 7)
                                 .tapeRow() // 要放最外層，裡面的列底色才傳得到清單
@@ -174,10 +194,19 @@ private struct KeepsPosition: ViewModifier {
     @Environment(LibraryStore.self) private var store
     @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
     @State private var finder = ScrollFinder()
+    @Environment(\.isShownPage) private var shown
 
     func body(content: Content) -> some View {
         content
             .background(FinderView(finder: finder))
+            .task(id: shown) {
+                // 剛出現的頭幾格，清單還沒放進畫面，找不到就下一格再找
+                for _ in 0 ..< 30 where shown {
+                    if finder.leadTabBar() { return }
+                    try? await Task.sleep(for: .milliseconds(16))
+                    if Task.isCancelled { return }
+                }
+            }
             .onChange(of: top, initial: true) { rows.top = top }
             .task {
                 if var want = settings.anchor(key) {
@@ -226,6 +255,21 @@ private final class ScrollFinder {
     var job: Task<Void, Never>?
 
     var atTop: Bool { scrollView.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true }
+
+    // 清單包在左右滑的分頁裡，系統認不出該跟著哪一個捲動縮小分頁列，所以換到哪一頁就指定那一頁的。
+    // 要在手指碰到之前就指定好，滑到一半才指定，那一次不會縮
+    func leadTabBar() -> Bool {
+        guard let view = scrollView else { return false }
+        var next: UIResponder? = probe
+        while let r = next {
+            if let page = r as? UIViewController, page.parent is UINavigationController {
+                if page.contentScrollView(for: .bottom) !== view { page.setContentScrollView(view, for: .bottom) }
+                return true
+            }
+            next = r.next
+        }
+        return false
+    }
 
     // 探針是清單的背景，所以自己那一頁的清單一定排在它後面。換組淡入淡出時兩頁疊在一起，不可往前找到別頁
     var scrollView: UIScrollView? {

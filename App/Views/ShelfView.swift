@@ -46,6 +46,7 @@ struct ShelfView: View {
                         }
                     }
                 }
+                .modifier(OpensFullText())
                 .navigationDestination(for: String.self) { id in ReaderView(id: id, next: nextID(after:)) }
         }
         .sheet(isPresented: $arranging) { ArrangeView(shelf: shelf, groups: groups) }
@@ -119,6 +120,7 @@ struct GroupPager: View {
                 LazyHStack(spacing: 0) {
                     ForEach(groups) { g in
                         page(g, insets)
+                            .environment(\.isShownPage, g.id == selected)
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(g.id)
                     }

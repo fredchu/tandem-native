@@ -27,6 +27,9 @@ private struct ReaderPage: View {
     @State private var failure: ReaderError?
     @State private var attempt = 0
     @State private var bars = true
+    @Environment(Playback.self) private var playback
+    @Environment(\.playerSpace) private var space
+    @Environment(\.openPlayer) private var openPlayer
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
@@ -56,7 +59,9 @@ private struct ReaderPage: View {
         .toolbarVisibility(.hidden, for: .tabBar)
         .toolbarVisibility(showsBars ? .visible : .hidden, for: .navigationBar, .bottomBar)
         .task(id: attempt) { await start() }
+        .onAppear { playback.reading = item?.id }
         .onDisappear {
+            if playback.reading == item?.id { playback.reading = nil }
             guard let s = session else { return }
             session = nil
             Task { await s.close() }
@@ -76,7 +81,7 @@ private struct ReaderPage: View {
     private var note: String {
         var out: [String] = []
         if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在手機裡") }
-        if item?.audioDuration != nil { out.append("聲音下一版加入") }
+        if !playback.enabled, item?.audioDuration != nil { out.append("聲音下一版加入") }
         return out.joined(separator: " · ")
     }
 
@@ -130,12 +135,27 @@ private struct ReaderPage: View {
                 case .top: ended = false; setBars(true)
                 // 收放列會改變內文卡高度，剛動完的那一下不算。到底之後再往下推也不收
                 case .up where settling.timeIntervalSinceNow < 0: ended = false; setBars(true)
-                case .down where settling.timeIntervalSinceNow < 0 && !ended: setBars(false)
+                case .down where settling.timeIntervalSinceNow < 0 && !ended && bars: Task { await tuck(s) }
                 default: break
                 }
             }
             session = s
         } catch { failure = error }
+    }
+
+    // 收起兩條列，內文卡會變高。快到底時收起來，剩下的一次全露出來，就不會再有「到底」的通知，
+    // 人會停在沒有任何按鍵的畫面。所以快到底就不收；收完再量一次，已經到底就放回來
+    private func tuck(_ s: ReaderSession) async {
+        guard await Self.left(s) > 160, bars, !ended else { return }
+        setBars(false)
+        try? await Task.sleep(for: .milliseconds(500))
+        if !bars, await Self.left(s) < 1 { ended = true; setBars(true) }
+    }
+
+    // 後面還有幾點沒看到
+    private static func left(_ s: ReaderSession) async -> Double {
+        let js = "(()=>{const m=document.querySelector('main');return document.body.dataset.flow==='vrl'?m.scrollWidth-m.clientWidth-Math.abs(m.scrollLeft):m.scrollHeight-m.clientHeight-m.scrollTop})()"
+        return (try? await s.webView.evaluateJavaScript(js)) as? Double ?? .infinity
     }
 
     private func setBars(_ on: Bool) {
@@ -150,6 +170,44 @@ private struct ReaderPage: View {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
                 Button("顯示", systemImage: "textformat.size") { panel = .display }
             }
+            if playback.enabled, let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
+                sound(item)
+            } else {
+                pages(session)
+            }
+        }
+    }
+
+    // 有聲音：捲盤加時間（點了打開「正在聽」），右邊三顆鍵
+    @ToolbarContentBuilder private func sound(_ item: LibraryItem) -> some ToolbarContent {
+        let mine = playback.isCurrent(item.id)
+        if let space {
+            ToolbarItem(placement: .bottomBar) { time(item, mine) }.matchedTransitionSource(id: Playback.Origin.reader, in: space)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button("倒轉 15 秒", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(!mine)
+            Button(mine && playback.isPlaying ? "暫停" : "播放", systemImage: mine && playback.isPlaying ? "pause.fill" : "play.fill") {
+                mine ? playback.toggle() : playback.play(item)
+            }.accessibilityIdentifier("reader.play")
+            Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.disabled(!mine)
+        }
+    }
+
+    private func time(_ item: LibraryItem, _ mine: Bool) -> some View {
+        Button {
+            if !mine { playback.play(item) }
+            openPlayer(.reader)
+        } label: {
+            HStack(spacing: 6) {
+                Reel(fill: mine ? playback.fraction : item.progress ?? 0, size: 24)
+                Text(Playback.clock(mine ? playback.elapsed : item.audioDuration ?? 0)).font(.numeral(16)).foregroundStyle(.white)
+            }.padding(.horizontal, 4)
+        }
+        .accessibilityLabel("正在聽").accessibilityIdentifier("reader.sound")
+    }
+
+    @ToolbarContentBuilder private func pages(_ session: ReaderSession) -> some ToolbarContent {
             if session.chapters.count > 1 {
                 ToolbarItem(placement: .bottomBar) {
                     Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }.disabled(session.chapter == 0)
@@ -171,7 +229,6 @@ private struct ReaderPage: View {
                     Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }.disabled(session.chapter + 1 >= session.chapters.count)
                 }
             }
-        }
     }
 }
 
