@@ -135,7 +135,8 @@ struct MarksList: View {
                 .accessibilityLabel(words(mark))
                 .accessibilityHint("跳到畫線的位置")
                 Button { draft = MarkDraft(mark) } label: {
-                    Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+                    // 半高的面板會整個縮成約 0.96 倍，46 點畫出來才有 44 點。空白處也要點得到
+                    Image(systemName: "square.and.pencil").frame(width: 46, height: 46).contentShape(.rect)
                 }
                 .foregroundStyle(palette.blue)
                 .accessibilityLabel("編輯備註")

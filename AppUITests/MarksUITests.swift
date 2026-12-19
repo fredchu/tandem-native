@@ -55,7 +55,15 @@ nonisolated final class MarksUITests: XCTestCase {
         shot("jump")
         app.buttons["目錄"].tap()
         app.segmentedControls.buttons["畫線"].tap()
-        app.buttons["編輯備註"].firstMatch.tap()
+        // 圖示很小，旁邊的空白也要點得到：量大小，再真的點角落
+        let edit = app.buttons["編輯備註"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 3))
+        let size = edit.frame.size
+        print("編輯備註可點範圍 \(size)")
+        XCTAssertGreaterThanOrEqual(size.width, 44)
+        XCTAssertGreaterThanOrEqual(size.height, 44)
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.08)).tap()
+        XCTAssertTrue(app.buttons["擦掉畫線"].waitForExistence(timeout: 4))
         app.buttons["擦掉畫線"].tap()
         XCTAssertTrue(named("還沒有畫線").waitForExistence(timeout: 3))
     }
