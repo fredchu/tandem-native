@@ -14,6 +14,7 @@ function kill(){
 }
 createServer((req,res)=>{
   if(req.url.startsWith('/ctl/')){
+    if(req.headers['sec-fetch-site']) return res.writeHead(403).end() // 瀏覽器開的網頁不可以叫它斷線或結束 App
     const what=req.url.slice(5); let killed=0
     if(what==='cut') cut=true
     if(what==='open') cut=false
@@ -26,4 +27,4 @@ createServer((req,res)=>{
     res.writeHead(reply.statusCode,reply.headers); reply.pipe(res)
   })
   out.on('error',()=>res.destroy()); req.pipe(out)
-}).listen(port)
+}).listen(port,'127.0.0.1') // 只收本機連線
