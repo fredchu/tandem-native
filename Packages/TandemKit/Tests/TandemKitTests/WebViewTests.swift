@@ -230,6 +230,22 @@
       await session.close()
     }
 
+    // 缺字會畫成問號方塊，文字讀得到所以別的測試抓不到；方塊比字級寬。
+    @Test func chineseGlyphsAreNotBoxes() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      for tag in ["p", "b", "#note"] {
+        let widths = await js(
+          session,
+          "const t='\(tag)',h=t==='#note'?document.querySelector(t):document.querySelector('.bk').appendChild(document.createElement(t));h.hidden=false;return ['巷','口','讀'].map(c=>{const e=document.createElement('span');e.textContent=c;h.append(e);return e.getBoundingClientRect().width/parseFloat(getComputedStyle(e).fontSize)})"
+        )
+        let ratios = (widths as? [NSNumber] ?? []).map(\.doubleValue)
+        #expect(ratios.count == 3 && ratios.allSatisfy { abs($0 - 1) < 0.05 }, "\(tag) \(ratios)")
+      }
+      await session.close()
+    }
+
     // 書只存了一部分：沒存的章不留白頁，說清楚，有網路再試就到。
     func halfBook() async throws -> (LibraryStore, ReaderSession) {
       await server.set(books: ["a": 6])
