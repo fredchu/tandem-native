@@ -120,13 +120,16 @@ public final class LibraryStore {
       let catalog = try await Task.detached { try JSONDecoder().decode(Catalog.self, from: data) }
         .value
       let entries = catalog.items + catalog.rejected.compactMap { records[$0]?.entry }
-      status.link = catalog.rejected.isEmpty ? .online : .serverError
-      guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
-        entries.allSatisfy({
-          $0.id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
-        })
-      else { return }
-      try await reconcile(entries)
+      // 一項都看不懂才是伺服器有問題；只有幾項看不懂就跳過，其他照常。
+      guard !catalog.items.isEmpty || catalog.unreadable == 0 else {
+        status.link = .serverError
+        return
+      }
+      status.link = .online
+      status.unreadableItems = catalog.unreadable
+      guard !entries.isEmpty else { return }
+      try await reconcile(
+        entries, strangers: catalog.rejected.filter { records[$0] == nil }, nameless: catalog.nameless > 0)
       await flush(alive: true)
       retryDownloads()
       await alignMarks()
@@ -285,7 +288,8 @@ public final class LibraryStore {
     if status.phase != phase { status.phase = phase }
   }
 
-  private func reconcile(_ entries: [Entry]) async throws {
+  // strangers：看不懂、手機裡也沒有的代號，可能是某一項的新版。nameless：有幾項連代號都沒有。
+  private func reconcile(_ entries: [Entry], strangers: Set<String>, nameless: Bool) async throws {
     struct Detail: Decodable { var movedFrom: [String]? }
     let ids = Set(entries.map(\.id))
     let absent = Set(records.keys).subtracting(ids)
@@ -293,31 +297,40 @@ public final class LibraryStore {
     let paused = try disk.pausesRemoval(ids, previous: items.count, now: Date())
     var moves = [String: [String]]()
     var deferred = Set<String>()
+    var kept = Set<String>(), unsure = nameless || strangers.count > 20
     if !absent.isEmpty {
-      let fresh = entries.filter { records[$0.id] == nil }
+      let fresh = entries.map(\.id).filter { records[$0] == nil } + (unsure ? [] : strangers.sorted())
       let request = fetch
       for offset in stride(from: 0, to: fresh.count, by: 4) {
         await withTaskGroup(of: (String, [String]?).self) { group in
-          for e in fresh.dropFirst(offset).prefix(4) {
+          for id in fresh.dropFirst(offset).prefix(4) {
             group.addTask {
               do {
                 let detail = try JSONDecoder().decode(
-                  Detail.self, from: await request("/api/item/" + e.id))
-                return (e.id, detail.movedFrom ?? [])
-              } catch { return (e.id, nil) }
+                  Detail.self, from: await request("/api/item/" + id))
+                return (id, detail.movedFrom ?? [])
+              } catch { return (id, nil) }
             }
           }
           for await (id, old) in group {
-            if let old { moves[id] = old.filter(absent.contains) } else { deferred.insert(id) }
+            if strangers.contains(id) {
+              if let old { kept.formUnion(old) } else { unsure = true }
+            } else if let old {
+              moves[id] = old.filter(absent.contains)
+            } else {
+              deferred.insert(id)
+            }
           }
         }
       }
     }
     let entries = entries.filter { !deferred.contains($0.id) }
     guard !entries.isEmpty else { return }
+    // 分不出是被刪掉還是看不懂的，先留在書櫃。
+    let gone = unsure || !deferred.isEmpty ? Set(moves.values.joined()) : absent.subtracting(kept)
     let now = Date()
     let base = records
-    var next = merge(entries, absent: absent, moves: moves, now: now)
+    var next = merge(entries, absent: gone, moves: moves, now: now)
     let rows = entries.map(\.id) + absent
     let changed = rows.compactMap { next[$0] }.filter { base[$0.entry.id] != $0 }
     let touched = Touched()
@@ -331,10 +344,10 @@ public final class LibraryStore {
     let late = touched.ids(with: groups)
     if records != base || !late.isEmpty {
       let first = next
-      next = merge(entries, absent: absent, moves: moves, now: now)
+      next = merge(entries, absent: gone, moves: moves, now: now)
       try disk.save(next.filter { first[$0.key] != $0.value || records[$0.key] != base[$0.key] || late.contains($0.key) }.map(\.value))
     }
-    if next != records || items.map(\.id) != entries.map(\.id) {
+    if next != records || items.map(\.id) != rows.filter({ next[$0]?.visible == true }) {
       publish(rows.compactMap { next[$0] })
       playback.moveOn()
     }
@@ -343,7 +356,7 @@ public final class LibraryStore {
     status.lastSuccess = now
     if !paused && deferred.isEmpty {
       for id in absent {
-        guard let row = records[id], row.baseAt == nil, !row.pinned,
+        guard let row = records[id], !row.visible, row.baseAt == nil, !row.pinned,
           row.bundle.map({ reading[$0.folder] == nil }) ?? true,
           // 換版的要等新的那份抓好，舊的才可以走。
           row.successor == nil || records[currentID(for: id)]?.text == .complete,
@@ -366,8 +379,9 @@ public final class LibraryStore {
           entry: e,
           firstSeen: status.lastSuccess == nil ? Date(timeIntervalSince1970: e.added / 1000) : now)
       row.visible = true
-      let oldProgress = row.entry.progress
+      let oldProgress = row.entry.progress, oldAdded = row.entry.added
       row.entry = e
+      if e.added == 0 { row.entry.added = oldAdded }  // 這次看不懂，用原本的
       // 同一筆時，書目只給摘要，手機上的比較完整。
       if let oldProgress, oldProgress.at >= (e.progress?.at ?? 0) {
         row.entry.progress = oldProgress
@@ -952,11 +966,16 @@ extension LibraryStore {
   }
 
   func remote(_ path: String) async throws -> Position? {
-    let bytes = try await fetch(path)
-    if let json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any], json.isEmpty {
-      return nil
+    // 還沒有位置時回空的；有東西但看不懂，也只能當作沒有。
+    struct Answer: Decodable {
+      enum Keys: CodingKey {}
+      let position: Position?
+      init(from decoder: Decoder) throws {
+        _ = try decoder.container(keyedBy: Keys.self)
+        position = try? Position(from: decoder)
+      }
     }
-    return try JSONDecoder().decode(Position.self, from: bytes)
+    return try JSONDecoder().decode(Answer.self, from: await fetch(path)).position
   }
 
   // alive：剛剛才連上過伺服器，這時單筆失敗就是那一筆的問題。
@@ -1050,7 +1069,7 @@ extension LibraryStore {
         update(id) { $0.verifying = p }
       }
       let history = try JSONDecoder().decode(
-        [Position].self, from: await fetch(path + "/history"))
+        Rows<Position>.self, from: await fetch(path + "/history")).good
       answered = true
       if stale() { return nil }
       let race = history.filter { $0.at > base && !mine.contains($0.at) && !$0.samePlace(p) }
@@ -1065,7 +1084,13 @@ extension LibraryStore {
       }
     } catch let failure as HTTPFailure where failure.code == 409 {
       do {
-        guard let other = try await remote(path), !stale() else { return nil }
+        let other = try await remote(path)
+        if stale() { return nil }
+        guard let other else {
+          // 伺服器說它的比較新，給的時間卻看不懂，再送也一樣。
+          update(id) { $0.dead = true }
+          return nil
+        }
         if other.samePlace(p) { delivered(other) } else { update(id) { $0.conflict = other } }
       } catch { return Trouble(error) }
     } catch let failure as HTTPFailure where [400, 404].contains(failure.code) {

@@ -11,6 +11,53 @@ struct Detail: Decodable, Sendable {
     settings: Settings?, simplified: Bool?
   let progress: Position?
 }
+extension Detail {
+  private enum Keys: CodingKey { case id, kind, lang, chapters, cover, audio, settings, simplified, progress }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    id = try c.decode(String.self, forKey: .id)
+    kind = try c.decode(ItemKind.self, forKey: .kind)
+    chapters = try c.decode([Section].self, forKey: .chapters)
+    lang = c.maybe(String.self, .lang)
+    cover = c.maybe(String.self, .cover)
+    audio = c.maybe(Audio.self, .audio)
+    settings = c.maybe(Settings.self, .settings)
+    simplified = c.maybe(Bool.self, .simplified)
+    progress = c.maybe(Position.self, .progress)
+  }
+}
+extension Detail.Section {
+  private enum Keys: CodingKey { case title, subs, chars }
+  // 章是照順序對的，看不懂也要占住位置。
+  init(from decoder: Decoder) throws {
+    let c = try? decoder.container(keyedBy: Keys.self)
+    title = c?.maybe(String.self, .title) ?? ""
+    subs = c?.maybe(Rows<Sub>.self, .subs)?.good
+    chars = c?.count(.chars)
+  }
+}
+extension Detail.Audio {
+  private enum Keys: CodingKey { case vtt, url, cueMap }
+  private struct Span: Decodable {
+    let ends: [Int]
+    init(from decoder: Decoder) throws {
+      let pair = (try? decoder.singleValueContainer().decode([Double].self))?.compactMap { Int64(whole: $0).map(Int.init) }
+      ends = pair?.count == 2 ? pair! : [0, 0]
+    }
+  }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    vtt = try c.decode(String.self, forKey: .vtt)
+    url = c.maybe(String.self, .url)
+    cueMap = c.maybe([Span].self, .cueMap)?.map(\.ends)
+  }
+}
+extension Detail.Settings {
+  private enum Keys: CodingKey { case s2t }
+  init(from decoder: Decoder) throws {
+    s2t = (try? decoder.container(keyedBy: Keys.self))?.maybe(Bool.self, .s2t)
+  }
+}
 
 struct Content: Codable, Sendable, Equatable {
   struct File: Codable, Equatable {
@@ -148,7 +195,9 @@ struct Download: Sendable {
     }
     if let audio = detail.audio {
       let vtt = try await fetch(audio.vtt)
-      guard String(decoding: vtt, as: UTF8.self).contains("-->") else {
+      let words = String(decoding: vtt, as: UTF8.self)
+      // 文章配的聲音可能一句字幕也沒有，文字照存。
+      guard words.contains("-->") || detail.kind != .audio && words.contains("WEBVTT") else {
         throw ReaderError.unreadable
       }
       try save(audio.vtt, vtt)
