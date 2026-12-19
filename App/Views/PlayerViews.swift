@@ -128,15 +128,21 @@ struct NowPlaying: View {
     var body: some View {
         if let item = store.items.first(where: { $0.id == playback.itemID }) {
             VStack(spacing: 0) {
-                Capsule().fill(palette.tapeDim.opacity(0.6)).frame(width: 36, height: 5).padding(.top, 8).accessibilityHidden(true)
-                header(item).padding(.horizontal, 24).padding(.top, 10)
+                VStack(spacing: 0) {
+                    Capsule().fill(palette.tapeDim.opacity(0.6)).frame(width: 36, height: 5).padding(.top, 8).accessibilityHidden(true)
+                    header(item).padding(.horizontal, 24).padding(.top, 10)
+                }
+                .contentShape(.rect).gesture(PullDown { dismiss() })
                 Group {
                     if playback.cues.isEmpty { BigReels() } else { Sentences() }
                 }
                 .frame(maxHeight: .infinity)
                 TimeBar().padding(.horizontal, 24)
-                Transport().padding(.top, size.isAccessibilitySize ? 4 : 14)
-                extras.padding(.horizontal, 24).padding(.vertical, size.isAccessibilitySize ? 6 : 16)
+                VStack(spacing: 0) {
+                    Transport().padding(.top, size.isAccessibilitySize ? 4 : 14)
+                    extras.padding(.horizontal, 24).padding(.vertical, size.isAccessibilitySize ? 6 : 16)
+                }
+                .contentShape(.rect).gesture(PullDown { dismiss() })
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility3) // 播放鍵與時間永遠要留在畫面上
             .foregroundStyle(.white)
@@ -476,5 +482,29 @@ struct RowPlay: View {
             .tint(palette.tapeInk)
             .accessibilityIdentifier("row.play")
         }
+    }
+}
+
+// 系統往下拉收起的手勢，開頭手指跳太大一格時會整個放掉，畫面不動（iOS 26.3 實測）。
+// 放手時畫面還在原位就自己收起；系統有接手就不管。時間軸與句子清單自己要滑，不加
+private struct PullDown: UIGestureRecognizerRepresentable {
+    let close: () -> Void
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var start = 0.0
+        func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool { true }
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        return pan
+    }
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        guard let view = pan.view else { return }
+        let top = view.convert(CGPoint.zero, to: nil).y
+        if pan.state == .began { context.coordinator.start = top }
+        let move = pan.translation(in: nil)
+        if pan.state == .ended, abs(top - context.coordinator.start) < 1, move.y > 100, move.y > 2 * abs(move.x), pan.velocity(in: nil).y >= 0 { close() }
     }
 }
