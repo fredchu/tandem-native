@@ -123,6 +123,7 @@ final class Playback {
     static func words(_ e: ReaderError, _ link: SyncStatus.Link) -> String {
         switch e {
         case .missing: "這一篇沒有聲音"
+        case .stuck: "打不開"
         case .unreadable: "音檔壞了，放不出來"
         case .noSpace: "手機沒有空間了，聲音放不出來"
         case .notOnDevice:
@@ -137,6 +138,7 @@ final class Playback {
     static func brief(_ e: ReaderError, _ link: SyncStatus.Link) -> String {
         switch (e, link) {
         case (.missing, _): "這一篇沒有聲音"
+        case (.stuck, _): "打不開"
         case (.unreadable, _): "音檔壞了"
         case (.noSpace, _): "手機沒有空間了"
         case (.notOnDevice, .offline): "沒網路，聲音沒存"

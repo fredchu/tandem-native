@@ -43,6 +43,8 @@ public final class ReaderSession {
   @ObservationIgnored private var failedSave: FailedSave?
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
   @ObservationIgnored private var lastPush = Date.distantPast
+  @ObservationIgnored private var watchdog: Task<Void, Never>?
+  @ObservationIgnored private var attempts = 0
   @ObservationIgnored private var closed = false
   @ObservationIgnored private var documentLength = 0
   @ObservationIgnored private var rest = Set<Int>()  // 不在手機裡的章
@@ -78,17 +80,41 @@ public final class ReaderSession {
     refresh(row)
     local.loaded = { [weak self] in self?.begin() }
     local.received = { [weak self] in self?.receive($0) }
-    local.terminated = { [weak self] in
-      // 系統收掉網頁程序時整頁重來，回到最後位置。
-      guard let self else { return }
-      isReady = false
-      self.local?.load(webView)
-    }
+    local.terminated = { [weak self] in self?.loadPage() }
     local.fetchChapter = { [weak self] in await self?.bring($0) ?? .cancelled }
-    local.load(webView)
+    loadPage()
+  }
+
+  // 程序終止與逾時共用兩次機會，直到 reader.start 完成才算成功。
+  private func loadPage() {
+    guard !closed, failure == nil, let local, let store else { return }
+    isReady = false
+    watchdog?.cancel()
+    guard attempts < 2 else {
+      failure = .stuck
+      return
+    }
+    attempts += 1
+    watchdog = Task { [weak self, patience = store.patience] in
+      var remaining = patience
+      while remaining > .zero {
+        let step = min(remaining, .milliseconds(100))
+        do { try await Task.sleep(for: step) } catch { return }
+        guard !Task.isCancelled, let self else { return }
+        #if os(iOS)
+          // 背景播放時工作仍可能繼續執行，暫停期間也不能扣掉整段時間。
+          if webView.window?.windowScene?.activationState == .background { continue }
+        #endif
+        remaining -= step
+      }
+      if !Task.isCancelled { self?.loadPage() }
+    }
+    if let loadPage = store.loadPage { loadPage(webView, local) }
+    else { local.load(webView) }
   }
 
   isolated deinit {
+    watchdog?.cancel()
     if !closed, let book { store?.release(book.content.folder) }
   }
 
@@ -144,6 +170,9 @@ public final class ReaderSession {
   /// 存最後位置並放開檔案。畫面離開時呼叫一次，之後這個工作階段不再記錄進度。不等網路。
   public func close() async {
     guard !closed, let store else { return }
+    watchdog?.cancel()
+    local?.terminated = nil
+    local?.loaded = nil
     // 剛捲完就離開時，再量一次。畫面已經拆掉就用最後量得到的位置。
     if moved, isReady, webView.window != nil, webView.bounds.width > 0, webView.bounds.height > 0 {
       await measure()
@@ -152,6 +181,7 @@ public final class ReaderSession {
     save()
     closed = true
     local?.received = nil
+    webView.configuration.userContentController.removeScriptMessageHandler(forName: "reader")
     if let book { store.release(book.content.folder) }
     Task { await store.flush() }
   }
@@ -180,11 +210,16 @@ public final class ReaderSession {
     let conversion = store?.s2t(for: item.id) ?? item.simplified
     arguments["item"] = readerItem(book.itemData, conversion)
     let sent = style
-    Task {
+    let attempt = attempts
+    Task { [weak self, webView] in
       do {
         _ = try await webView.callAsyncJavaScript(
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
+        guard let self, !closed, attempts == attempt else { return }
+        watchdog?.cancel()
+        attempts = 0
+        if failure == .stuck { failure = nil }
         isReady = true
         #if os(iOS)
           (webView as? MarkWebView)?.takeFocus()
@@ -198,7 +233,11 @@ public final class ReaderSession {
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {
         // 網頁程序被收掉也會走到這裡，那種情況會自己重來。
-        if (error as? WKError)?.code == .javaScriptExceptionOccurred { failure = .unreadable }
+        guard let self, !closed, attempts == attempt, failure == nil else { return }
+        if (error as? WKError)?.code == .javaScriptExceptionOccurred {
+          watchdog?.cancel()
+          failure = .unreadable
+        }
       }
     }
   }

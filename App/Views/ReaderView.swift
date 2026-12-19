@@ -60,7 +60,7 @@ private struct ReaderPage: View {
 
     var body: some View {
             Group {
-                if let problem { ReaderProblem(id: id, error: problem) { failure = nil; session = nil; attempt += 1 } }
+                if let problem { ReaderProblem(id: id, error: problem, retry: retry) }
                 else { card }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,11 +153,22 @@ private struct ReaderPage: View {
         return s
     }
 
+    private func retry() {
+        // 新一輪的畫面回呼會捕捉當下的 View，先放掉舊工作階段再啟動。
+        let old = session
+        session = nil
+        failure = nil
+        Task {
+            await old?.close()
+            attempt += 1
+        }
+    }
+
     private func start() async {
         do throws(ReaderError) {
             #if DEBUG
             if let i = CommandLine.arguments.firstIndex(of: "-readerError"), attempt == 0 {
-                throw ["missing": ReaderError.missing, "unreadable": .unreadable][CommandLine.arguments[i + 1]] ?? .notOnDevice
+                throw ["missing": ReaderError.missing, "unreadable": .unreadable, "stuck": .stuck][CommandLine.arguments[i + 1]] ?? .notOnDevice
             }
             #endif
             let s = try await store.openReader(id)
@@ -175,7 +186,8 @@ private struct ReaderPage: View {
                 }
             }
             s.onPassage = { passage = $0 }
-            s.onScroll = { way in
+            s.onScroll = { [weak s] way in
+                guard let s else { return }
                 turned?.cancel()
                 guard sideways else { return scrolled(way, s) }
                 // 左右翻頁時，收放列會讓內文重排，擺回它記得的位置。內文停下 0.15 秒後才記，太早收放會退回前一頁
@@ -370,12 +382,17 @@ private struct ReaderProblem: View {
     let retry: () -> Void
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var promised = false
     @State private var full = false
 
     var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: icon)
+            if error == .stuck && typeSize.isAccessibilitySize {
+                Text(title)
+            } else {
+                Label(title, systemImage: icon)
+            }
         } description: {
             if let item = store.items.first(where: { $0.id == store.currentID(for: id) }) { Text(item.title).accessibilityIdentifier("reader.title") }
             Text(promised ? "記下了，有網路就會存。" : detail)
@@ -384,7 +401,7 @@ private struct ReaderProblem: View {
             case .notOnDevice:
                 if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
                 Button("再試一次", action: retry).buttonStyle(.glass)
-            case .noSpace:
+            case .noSpace, .stuck:
                 Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             case .missing:
@@ -402,6 +419,7 @@ private struct ReaderProblem: View {
         case .notOnDevice: "還沒存到手機"
         case .noSpace: "手機沒有空間了"
         case .missing: "書櫃裡沒有這一篇了"
+        case .stuck: "打不開"
         case .unreadable: "內容讀不出來"
         }
     }
@@ -416,6 +434,7 @@ private struct ReaderProblem: View {
             } }
         case .noSpace: "這一篇存不進來。騰出一些空間再試一次。"
         case .missing: "可能是原始檔被移走了。"
+        case .stuck: "內容還在手機裡，只是這次沒顯示出來。再試一次，還是不行就把 App 關掉重開。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
     }
@@ -424,6 +443,7 @@ private struct ReaderProblem: View {
         case .notOnDevice: "iphone.slash"
         case .noSpace: "externaldrive.badge.exclamationmark"
         case .missing: "questionmark.folder"
+        case .stuck: "arrow.clockwise.circle"
         case .unreadable: "exclamationmark.triangle"
         }
     }

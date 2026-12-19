@@ -67,6 +67,132 @@
       return all as? Int ?? -9
     }
 
+    // 1. 一直起不來：自動重建一次，然後說打不開。
+    @Test func pageThatNeverStartsSaysSo() async throws {
+      let s = await store()
+      s.patience = .milliseconds(300)
+      var loads = 0
+      s.loadPage = { _, _ in loads += 1 }  // 什麼都不做，跟程序起不來一樣安靜
+      let session = try await s.openReader("a")
+      await wait { session.failure != nil }
+      #expect(session.failure == .stuck && !session.isReady)
+      #expect(loads == 2)
+      try await Task.sleep(for: .milliseconds(900))
+      #expect(loads == 2)  // 說了打不開之後，不再偷偷重試
+      await session.close()
+    }
+
+    // 2. 第一次起不來，第二次好了：使用者看不到錯誤。
+    @Test func secondTryOpensThePage() async throws {
+      let s = await store()
+      s.patience = .seconds(2)
+      var loads = 0
+      s.loadPage = { view, local in loads += 1; if loads > 1 { local.load(view) } }
+      let session = try await s.openReader("a")
+      await show(session)
+      #expect(session.isReady && session.failure == nil && loads == 2)
+      await session.close()
+    }
+
+    // 3. 反覆當掉：不可以無限重載。
+    @Test func pageThatKeepsDyingStops() async throws {
+      let s = await store()
+      s.patience = .milliseconds(300)
+      var loads = 0
+      s.loadPage = { view, local in
+        loads += 1
+        if loads < 20 { Task { local.webViewWebContentProcessDidTerminate(view) } }
+      }
+      let session = try await s.openReader("a")
+      await wait { session.failure != nil }
+      #expect(session.failure == .stuck && loads == 2)
+      await session.close()
+    }
+
+    @Test func readyPageDoesNotReload() async throws {
+      let s = await store()
+      s.patience = .seconds(2)
+      var loads = 0
+      s.loadPage = { view, local in loads += 1; local.load(view) }
+      let session = try await s.openReader("a")
+      await show(session)
+      try await Task.sleep(for: .seconds(5))
+      #expect(loads == 1 && session.failure == nil)
+      await session.close()
+    }
+
+    @Test func closingStopsPageRetries() async throws {
+      let s = await store()
+      s.patience = .milliseconds(300)
+      var loads = 0
+      s.loadPage = { _, _ in loads += 1 }
+      let session = try await s.openReader("a")
+      await session.close()
+      try await Task.sleep(for: .milliseconds(900))
+      #expect(loads == 1 && session.failure == nil)
+    }
+
+    @Test func watchdogDoesNotKeepReaderAlive() async throws {
+      let s = await store()
+      s.loadPage = { _, _ in }
+      weak var old: ReaderSession?
+      do {
+        let session = try await s.openReader("a")
+        old = session
+        await Task.yield()
+        #expect(old != nil)
+      }
+      await wait { old == nil }
+    }
+
+    @Test func latePageClearsTimeout() async throws {
+      let s = await store()
+      s.patience = .milliseconds(300)
+      var resume: (() -> Void)?
+      s.loadPage = { view, local in resume = { local.load(view) } }
+      let session = try await s.openReader("a")
+      await wait { session.failure == .stuck }
+      window.isHidden = false
+      session.webView.frame = window.bounds
+      window.addSubview(session.webView)
+      resume?()
+      await wait { session.isReady }
+      #expect(session.failure == nil)
+      await session.close()
+    }
+
+    @Test func manualRetryOpensAtSavedPosition() async throws {
+      let s = await store()
+      let first = try await s.openReader("a")
+      await show(first)
+      await scroll(first, 3000)
+      await wait { s.records["a"]?.local != nil }
+      let place = await top(first)
+      #expect(place > 0)
+      await first.close()
+      s.patience = .milliseconds(300)
+      var loads = 0
+      s.loadPage = { _, _ in loads += 1 }
+      weak var old: ReaderSession?
+      do {
+        let stuck = try await s.openReader("a")
+        old = stuck
+        await wait { stuck.failure == .stuck }
+        await stuck.close()
+      }
+      await wait { old == nil }
+      s.patience = .seconds(2)
+      s.loadPage = { view, local in
+        loads += 1
+        if loads == 4 { local.load(view) }
+      }
+      let retry = try await s.openReader("a")
+      await show(retry)
+      #expect(loads == 4)
+      #expect(abs(await top(retry) - place) <= 1)
+      await retry.close()
+    }
+
     @Test func readsLocalFilesAndNeverTouchesNetwork() async throws {
       let hits = Mutex(0)
       let listener = try NWListener(using: .tcp, on: .any)
@@ -184,18 +310,90 @@
       #expect(session.overall > 0.1)
     }
 
-    @Test func crashedPageComesBackToTheSamePlace() async throws {
+    @Test func stalledRecoveryAfterReadingShowsRetry() async throws {
       let s = await store()
+      s.patience = .seconds(2)
+      var loads = 0
+      s.loadPage = { view, local in
+        loads += 1
+        if loads == 1 { local.load(view) }
+      }
       let session = try await s.openReader("a")
       await show(session)
-      await scroll(session, 3000)
-      await wait { s.records["a"]?.local != nil }
-      let place = await top(session)
-      session.webView.perform(NSSelectorFromString("_killWebContentProcess"))
-      await wait { !session.isReady }
-      await wait { session.isReady }
-      #expect(abs(await top(session) - place) <= 1)
+      let local = try #require(session.webView.navigationDelegate as? LocalReader)
+      s.patience = .milliseconds(300)
+      local.webViewWebContentProcessDidTerminate(session.webView)
+      #expect(!session.isReady && session.failure == nil)
+      await wait { session.failure == .stuck }
+      #expect(loads == 3 && !session.isReady)
+      #expect(s.records["a"]?.bundle != nil)
       await session.close()
+    }
+
+    @Test func blockedReaderStartStillTimesOut() async throws {
+      let s = await store()
+      s.patience = .seconds(2)
+      var loads = 0
+      s.loadPage = { view, local in
+        loads += 1
+        if loads == 1 {
+          view.configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.fetch = () => { window.waiting = true; return new Promise(() => {}) }",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        local.load(view)
+      }
+      let session = try await s.openReader("a")
+      window.isHidden = false
+      session.webView.frame = window.bounds
+      window.addSubview(session.webView)
+      await wait { session.failure == .stuck }
+      #expect(loads == 2 && !session.isReady)
+      #expect(await js(session, "return window.waiting === true") as? Bool == true)
+      await session.close()
+    }
+
+    @Test func sixClosedReadersReleaseTheirViews() async throws {
+      let s = await store()
+      for _ in 1...6 {
+        weak var old: ReaderSession?
+        weak var view: WKWebView?
+        weak var handler: LocalReader?
+        weak var host: UIWindow?
+        s.loadPage = { view, local in handler = local; local.load(view) }
+        do {
+          let page = UIWindow(frame: window.bounds)
+          host = page
+          page.isHidden = false
+          let session = try await s.openReader("a")
+          old = session
+          view = session.webView
+          session.webView.frame = page.bounds
+          page.addSubview(session.webView)
+          await wait { session.isReady }
+          try #require(handler != nil)
+          session.webView.removeFromSuperview()
+          page.isHidden = true
+          await session.close()
+        }
+        await wait { old == nil && view == nil && handler == nil && host == nil }
+        try #require(old == nil)
+        try #require(view == nil)
+        try #require(handler == nil)
+        try #require(host == nil)
+      }
+      // 第七次用終止回呼模擬啟動失敗，避開模擬器拒絕終止程序的情況。
+      var loads = 0
+      s.loadPage = { view, local in
+        loads += 1
+        if loads == 1 { Task { local.webViewWebContentProcessDidTerminate(view) } }
+        else { local.load(view) }
+      }
+      let reopened = try await s.openReader("a")
+      await show(reopened)
+      #expect(loads == 2)
+      #expect(await top(reopened) >= 0)
+      await reopened.close()
     }
 
     @Test func rotationAndFontSizeKeepThePlace() async throws {

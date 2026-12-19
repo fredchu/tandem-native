@@ -261,6 +261,37 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["記下了，有網路就會存。"].waitForExistence(timeout: 3))
     }
 
+    @MainActor func testStuckReaderCanRetry() async throws {
+        try await checkStuckReader([])
+    }
+
+    @MainActor func testStuckReaderCanGoBack() async throws {
+        try await launch(["-readerError", "stuck"])
+        find("巷口的書店")
+        row("巷口的書店").tap()
+        XCTAssertTrue(app.buttons["回書櫃"].waitForExistence(timeout: 5))
+        app.buttons["回書櫃"].tap()
+        XCTAssertTrue(row("巷口的書店").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testStuckLarge() async throws {
+        try await checkStuckReader(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    @MainActor private func checkStuckReader(_ options: [String]) async throws {
+        try await launch(["-readerError", "stuck"] + options)
+        find("巷口的書店")
+        row("巷口的書店").tap()
+        XCTAssertTrue(app.staticTexts["打不開"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["回書櫃"].exists)
+        if !options.isEmpty {
+            XCTAssertTrue(app.buttons["回書櫃"].isHittable)
+        }
+        shot("reader-stuck")
+        app.buttons["再試一次"].tap()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testEveryErrorHasAWayOut() async throws {
         for (kind, button) in [("missing", "回書櫃"), ("unreadable", "重新抓一次"), ("notOnDevice", "再試一次")] {
             try await launch(["-readerError", kind])
