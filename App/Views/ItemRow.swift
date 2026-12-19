@@ -5,6 +5,7 @@ struct ItemRow: View {
     let item: LibraryItem
     var showsSource = true
     @Environment(Playback.self) private var playback
+    @Environment(LibraryStore.self) private var store
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
 
@@ -49,6 +50,7 @@ struct ItemRow: View {
         if let a = item.audioDuration { p.append("有聲 \(Duration.short(a))") }
         if item.bilingual { p.append("中英對照") }
         if let x = item.progressWords { p.append(x) }
+        if store.downloadFailures[item.id] != nil { p.append("音檔沒存好") }
         return p
     }
 
@@ -144,6 +146,7 @@ struct ItemMenu: View {
     var body: some View {
         if item.audioDuration != nil {
             Button("播放", systemImage: "play") { playback.play(item) }
+            AudioChoices(item: item)
             Divider()
         }
         Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
