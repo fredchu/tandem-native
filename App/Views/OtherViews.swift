@@ -130,29 +130,28 @@ struct BookGrid: View {
     let anchorKey: String
     var insets = EdgeInsets()
     @Environment(\.palette) private var palette
-    @Environment(AppSettings.self) private var settings
-    @State private var position = ScrollPosition(idType: String.self)
+    @State private var visible = VisibleRows()
     @Environment(LibraryStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric private var cell = 100.0
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : min(cell, 160)), spacing: 14, alignment: .top)], spacing: 20) {
                 ForEach(group.sections.flatMap(\.items)) { item in
                     NavigationLink(value: item.id) { BookCell(item: item) }.buttonStyle(.plain).contextMenu { ItemMenu(item: item) }
+                        .tracked(item.id, visible)
                 }
             }
-            .scrollTargetLayout()
             .padding(.horizontal, 16)
         }
         .refreshable { await store.refresh() }
-        .scrollPosition($position, anchor: .top)
         .contentMargins(.top, insets.top + 4, for: .scrollContent)
         .contentMargins(.bottom, insets.bottom, for: .scrollContent)
         .background(palette.tape)
-        .onAppear { if let a = settings.anchor(anchorKey) { position.scrollTo(id: a, anchor: .top) } }
-        .onScrollPhaseChange { _, p in if p == .idle, let id = position.viewID(type: String.self) { settings.setAnchor(id, anchorKey) } }
+        .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4)
+        }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
 }
@@ -315,7 +314,7 @@ struct ReaderView: View {
     @Environment(\.palette) private var palette
     var body: some View {
         let item = store.items.first { $0.id == id }
-        ScrollView { Text(item?.title ?? "找不到").font(.title2.bold()).foregroundStyle(palette.ink).padding(22).frame(maxWidth: .infinity, alignment: .leading) }
+        ScrollView { Text(item?.title ?? "找不到").accessibilityIdentifier("reader.title").font(.title2.bold()).foregroundStyle(palette.ink).padding(22).frame(maxWidth: .infinity, alignment: .leading) }
             .background(palette.card).padding(.horizontal, 8)
             .background(palette.tape.ignoresSafeArea())
             .navigationTitle(CatNo.text(item?.no)).toolbarTitleDisplayMode(.inline)

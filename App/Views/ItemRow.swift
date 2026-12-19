@@ -112,7 +112,6 @@ struct ItemList: View {
     let anchorKey: String
     var insets = EdgeInsets()
     @Environment(\.palette) private var palette
-    @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @State private var visible = VisibleRows()
 
@@ -125,9 +124,8 @@ struct ItemList: View {
                             NavigationLink(value: item.id) { ItemRow(item: item, showsSource: group.id == ItemGroup.all) }
                                 .navigationLinkIndicatorVisibility(.hidden)
                                 .contextMenu { ItemMenu(item: item) }
-                                .tapeRow()
-                                .onAppear { visible.ids.insert(item.id) }
-                                .onDisappear { visible.ids.remove(item.id) }
+                                .tracked(item.id, visible, margin: 7)
+                                .tapeRow() // 要放最外層，裡面的列底色才傳得到清單
                         }
                     } header: {
                         Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader()
@@ -140,18 +138,99 @@ struct ItemList: View {
             .contentMargins(.vertical, insets, for: .scrollIndicators)
             .tapeBackground()
             .refreshable { await store.refresh() }
-            .onAppear { if let a = settings.anchor(anchorKey) { proxy.scrollTo(a, anchor: .top) } }
-            .onScrollPhaseChange { _, phase in if phase == .idle { remember() } }
+            .keepsPosition(anchorKey, visible, proxy, top: insets.top)
         }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
+}
 
-    private func remember() {
-        let first = group.sections.lazy.flatMap(\.items).first { visible.ids.contains($0.id) }
-        settings.setAnchor(first?.id, anchorKey)
+extension View {
+    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double) -> some View {
+        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top))
     }
+}
 
-    private final class VisibleRows { var ids: Set<String> = [] }
+private struct KeepsPosition: ViewModifier {
+    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double
+    @Environment(AppSettings.self) private var settings
+    @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
+    @State private var finder = ScrollFinder()
+
+    func body(content: Content) -> some View {
+        content
+            .background(FinderView(finder: finder))
+            .onChange(of: top, initial: true) { rows.top = top }
+            .task {
+                if let want = settings.anchor(key) {
+                    // SwiftUI 的清單只能對到最上面，差的幾點自己補。
+                    // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
+                    for n in 0 ..< 8 {
+                        if n == 0 || rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
+                        try? await Task.sleep(for: .milliseconds(16))
+                        if Task.isCancelled { return }
+                        guard let f = rows.frames[want.id], let view = finder.scrollView else { continue }
+                        if view.isTracking { break }
+                        let off = f.minY - rows.top - want.y
+                        if abs(off) >= 0.5 { view.contentOffset.y += off }
+                    }
+                }
+                ready = true
+            }
+            .onScrollPhaseChange { old, phase in
+                if phase == .interacting { ready = true }
+                if ready, phase == .idle, old != .idle, let a = rows.anchor() { settings.setAnchor(a, key) }
+            }
+    }
+}
+
+private final class ScrollFinder {
+    weak var probe: UIView?
+    // 跟探針同一個位置、直向的那個捲動元件
+    var scrollView: UIScrollView? {
+        guard let probe, let window = probe.window else { return nil }
+        let here = probe.convert(probe.bounds, to: window)
+        func search(_ v: UIView) -> UIScrollView? {
+            if let s = v as? UIScrollView, abs(s.convert(s.bounds, to: window).midX - here.midX) < 1, s.contentSize.width <= s.bounds.width + 1 { return s }
+            for sub in v.subviews { if let hit = search(sub) { return hit } }
+            return nil
+        }
+        var up: UIView? = probe.superview
+        while let v = up {
+            if let hit = search(v) { return hit }
+            up = v.superview
+        }
+        return nil
+    }
+}
+
+private struct FinderView: UIViewRepresentable {
+    let finder: ScrollFinder
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        finder.probe = v
+        return v
+    }
+    func updateUIView(_: UIView, context: Context) {}
+}
+
+// 目前在畫面上的列各在什麼高度。捲動時一直變，所以不放進會觸發重畫的狀態
+final class VisibleRows {
+    var frames: [String: CGRect] = [:]
+    var top = 0.0
+
+    func anchor() -> ScrollAnchor? {
+        frames.filter { $0.value.maxY > top + 1 }
+            .min { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }
+            .map { ScrollAnchor(id: $0.key, y: $0.value.minY - top) }
+    }
+}
+
+extension View {
+    func tracked(_ id: String, _ rows: VisibleRows, margin: Double = 0) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global).insetBy(dx: 0, dy: -margin) } action: { rows.frames[id] = $0 }
+            .onDisappear { rows.frames[id] = nil }
+    }
 }
 
 struct EmptyGroup: View {

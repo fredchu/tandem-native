@@ -90,6 +90,7 @@ extension ShelfTests {
         let full = frames.filter { $0.minX >= 0 && $0.maxX <= width && $0.minY >= strip && $0.maxY <= bar }
         XCTAssertGreaterThanOrEqual(full.count, 7, "\(strip) \(bar) \(full)")
         XCTAssertTrue(full.allSatisfy { $0.height >= 44 }, "\(full)")
+        capture("seven")
     }
 
     // 分組少時玻璃列縮到內容寬；裝不下時才拉滿

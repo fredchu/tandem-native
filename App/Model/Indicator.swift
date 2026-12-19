@@ -16,4 +16,10 @@ enum Indicator {
     static func offset(center: CGFloat, viewport: CGFloat, content: CGFloat) -> CGFloat {
         min(max(center - viewport / 2, 0), max(content - viewport, 0))
     }
+
+    // 旁白上下滑一次換一組；到底就不動
+    static func step(from id: String, by n: Int, in ids: [String]) -> String? {
+        guard let i = ids.firstIndex(of: id), ids.indices.contains(i + n) else { return nil }
+        return ids[i + n]
+    }
 }

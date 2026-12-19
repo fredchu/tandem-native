@@ -44,9 +44,10 @@ struct TandemNativeApp: App {
 
     private static var defaults: UserDefaults {
         #if DEBUG
-        if CommandLine.arguments.contains("-fresh") {
+        let fresh = CommandLine.arguments.contains("-fresh")
+        if fresh || CommandLine.arguments.contains("-keep") { // -keep：沿用上次測試的設定，驗證重開後的位置
             let suite = UserDefaults(suiteName: "uitest")!
-            suite.removePersistentDomain(forName: "uitest")
+            if fresh { suite.removePersistentDomain(forName: "uitest") }
             return suite
         }
         #endif

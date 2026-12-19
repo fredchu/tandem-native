@@ -3,6 +3,9 @@ import Observation
 
 enum ThemeChoice: Hashable, Codable { case system, fixed(ThemeID) }
 
+// 捲到哪裡：最上面那一列，加上它離分組列多遠，重開才能停在同一個高度
+struct ScrollAnchor: Codable, Equatable { var id: String; var y: Double }
+
 @Observable
 final class AppSettings {
     private struct Saved: Codable {
@@ -13,7 +16,7 @@ final class AppSettings {
         var overrides: [String: Shelf] = [:]
         var order: [String: [String]] = [:]
         var group: [String: String] = [:]
-        var anchor: [String: String] = [:]
+        var anchor: [String: ScrollAnchor] = [:]
         var bookList = false
         var fontSize = 17.0
         var lineHeight = 1.85
@@ -22,7 +25,7 @@ final class AppSettings {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var loading = true
     private var s = Saved() { didSet { save() } }
-    @ObservationIgnored private var anchors: [String: String] = [:] // 捲動位置變動頻繁，不觸發重畫
+    @ObservationIgnored private var anchors: [String: ScrollAnchor] = [:] // 捲動位置變動頻繁，不觸發重畫
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -45,8 +48,8 @@ final class AppSettings {
     func group(_ shelf: Shelf) -> String { s.group[shelf.rawValue] ?? ItemGroup.all }
     func setGroup(_ id: String, _ shelf: Shelf) { if group(shelf) != id { s.group[shelf.rawValue] = id } }
 
-    func anchor(_ key: String) -> String? { anchors[key] }
-    func setAnchor(_ id: String?, _ key: String) { anchors[key] = id }
+    func anchor(_ key: String) -> ScrollAnchor? { anchors[key] }
+    func setAnchor(_ a: ScrollAnchor?, _ key: String) { anchors[key] = a }
     func persistAnchors() { s.anchor = anchors }
 
     func themeID(systemDark: Bool) -> ThemeID {

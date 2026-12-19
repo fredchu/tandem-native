@@ -4,6 +4,19 @@ import TandemKit
 @Observable
 final class PagerState {
     var progress = 0.0 // 小數頁碼，只有分組列讀它；清單不跟著重畫
+    private(set) var settled: String? // 停下來那一組；換了才震一下、才存
+    private(set) var changes = 0
+
+    func jump(to i: Int, _ ids: [String]) {
+        progress = Double(i)
+        settled = ids.indices.contains(i) ? ids[i] : settled
+    }
+    func moved(_ p: Double, _ ids: [String]) { progress = p }
+    func rest(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let id = ids[min(max(Int(progress.rounded()), 0), ids.count - 1)]
+        if id != settled { settled = id; changes += 1 }
+    }
 }
 
 struct ShelfView: View {
@@ -19,7 +32,7 @@ struct ShelfView: View {
     var body: some View {
         @Bindable var settings = settings
         NavigationStack {
-            GroupPager(shelf: shelf, groups: groups)
+            GroupPager(shelf: shelf, groups: groups) { arranging = true }
                 .background(palette.tape.ignoresSafeArea())
                 .navigationTitle(title)
                 .toolbarTitleDisplayMode(.inlineLarge)
@@ -31,7 +44,6 @@ struct ShelfView: View {
                             if shelf == .books {
                                 Picker("樣子", selection: $settings.bookList) { Label("封面", systemImage: "square.grid.2x2").tag(false); Label("清單", systemImage: "list.bullet").tag(true) }
                             }
-                            Button("整理分組", systemImage: "arrow.up.arrow.down") { arranging = true }
                         }
                     }
                 }
@@ -57,17 +69,53 @@ struct ShelfView: View {
 struct GroupPager: View {
     let shelf: Shelf
     let groups: [ItemGroup]
+    let arrange: () -> Void
     @Environment(AppSettings.self) private var settings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var pager = PagerState()
     @State private var position = ScrollPosition(idType: String.self)
     @State private var selected = ItemGroup.all
     @State private var restored = false
     @State private var dim = false
 
+    private var ids: [String] { groups.map(\.id) }
+    private var reduceMotion: Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("-reduceMotion") { return true }
+        #endif
+        return systemReduceMotion
+    }
+
     var body: some View {
         GeometryReader { geo in
             let insets = EdgeInsets(top: geo.safeAreaInsets.top, leading: 0, bottom: geo.safeAreaInsets.bottom, trailing: 0)
+            if reduceMotion { fading(insets) } else { sliding(insets) }
+        }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if groups.count > 1 { GroupStrip(groups: groups, selected: selected, pager: pager, pick: pick, arrange: arrange) }
+        }
+        .sensoryFeedback(.selection, trigger: pager.changes)
+        .onChange(of: pager.changes) { if let id = pager.settled { settings.setGroup(id, shelf) } }
+        .onChange(of: ids, initial: true) { restore() }
+    }
+
+    // 減少動態：一次只放一組，換組淡入淡出，不橫移
+    private func fading(_ insets: EdgeInsets) -> some View {
+        ZStack {
+            if let g = groups.first(where: { $0.id == selected }) {
+                page(g, insets).id(g.id).transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .gesture(HorizontalSwipe(direction: .left) { step(1) })
+        .gesture(HorizontalSwipe(direction: .right) { step(-1) })
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pager.fade")
+    }
+
+    private func step(_ n: Int) { if let id = Indicator.step(from: selected, by: n, in: ids) { pick(id) } }
+
+    private func sliding(_ insets: EdgeInsets) -> some View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(groups) { g in
@@ -84,19 +132,14 @@ struct GroupPager: View {
             .onScrollGeometryChange(for: Double.self) { g in
                 g.containerSize.width > 0 ? g.contentOffset.x / g.containerSize.width : 0
             } action: { _, p in
-                pager.progress = p
+                guard restored else { return }
+                pager.moved(p, ids)
                 let i = Int(p.rounded())
-                if groups.indices.contains(i), restored, selected != groups[i].id { selected = groups[i].id }
+                if groups.indices.contains(i), selected != groups[i].id { selected = groups[i].id }
             }
+            .onScrollPhaseChange { _, phase in if phase == .idle, restored { pager.rest(ids) } }
             .opacity(dim ? 0 : 1)
             .ignoresSafeArea()
-        }
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if groups.count > 1 { GroupStrip(groups: groups, selected: selected, pager: pager, pick: pick) }
-        }
-        .sensoryFeedback(.selection, trigger: selected) { _, _ in restored }
-        .onChange(of: selected) { if restored { settings.setGroup(selected, shelf) } }
-        .onChange(of: groups.map(\.id), initial: true) { restore() }
     }
 
     @ViewBuilder private func page(_ g: ItemGroup, _ insets: EdgeInsets) -> some View {
@@ -111,18 +154,25 @@ struct GroupPager: View {
         let id = groups.contains { $0.id == want } ? want : ItemGroup.all
         selected = id
         position.scrollTo(id: id)
-        pager.progress = Double(groups.firstIndex { $0.id == id } ?? 0)
+        pager.jump(to: groups.firstIndex { $0.id == id } ?? 0, ids)
         restored = true
     }
 
     private func pick(_ id: String) {
         guard let to = groups.firstIndex(where: { $0.id == id }), let from = groups.firstIndex(where: { $0.id == selected }), to != from else { return }
-        if abs(to - from) == 1, !reduceMotion {
+        if reduceMotion {
+            pager.moved(Double(to), ids) // 底片直接到位
+            withAnimation(.easeInOut(duration: 0.2)) { selected = id }
+            pager.rest(ids)
+        } else if abs(to - from) == 1 {
             withAnimation(.snappy(duration: 0.32)) { position.scrollTo(id: id) }
         } else {
             // 隔很遠就不要飛過中間幾百列：淡出、換頁、淡入
             withAnimation(.easeOut(duration: 0.12)) { dim = true } completion: {
                 position.scrollTo(id: id)
+                pager.moved(Double(to), ids)
+                selected = id
+                pager.rest(ids)
                 withAnimation(.easeOut(duration: 0.2)) { dim = false }
             }
         }
@@ -134,10 +184,13 @@ struct GroupStrip: View {
     let selected: String
     let pager: PagerState
     let pick: (String) -> Void
+    let arrange: () -> Void
     @Environment(\.palette) private var palette
     @State private var frames: [String: CGRect] = [:]
     @State private var position = ScrollPosition()
     @State private var viewport = 0.0
+    @State private var content = 0.0
+    @AccessibilityFocusState private var focus: String?
 
     nonisolated private static let space = "strip"
 
@@ -145,6 +198,7 @@ struct GroupStrip: View {
         let ordered = groups.compactMap { frames[$0.id] }
         let pill = ordered.count == groups.count ? Indicator.frame(progress: pager.progress, frames: ordered) : nil
         ScrollView(.horizontal) {
+            HStack(spacing: 2) {
             ZStack(alignment: .topLeading) {
                 labels(palette.tapeInk, active: true)
                 if let pill {
@@ -159,22 +213,27 @@ struct GroupStrip: View {
                 }
             }
             .coordinateSpace(.named(Self.space))
+                Button("整理", systemImage: "slider.horizontal.3", action: arrange)
+                    .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.capsule).buttonStyle(.plain)
+            }
             .padding(4)
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { content = $0 }
         }
         .scrollIndicators(.hidden)
         .accessibilityIdentifier("groupStrip")
         .scrollPosition($position)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { viewport = $0 }
-        .frame(maxWidth: ordered.last.map { $0.maxX + 8 }) // 裝不滿就縮到內容寬
+        .frame(maxWidth: content > 0 ? content : nil) // 裝不滿就縮到內容寬
         .clipShape(.capsule)
         .glassEffect(.regular.tint(palette.tape.opacity(0.55)), in: .capsule)
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: pill) { _, p in
-            guard let p, let last = ordered.last, viewport > 0 else { return }
-            position.scrollTo(x: Indicator.offset(center: p.midX + 4, viewport: viewport, content: last.maxX + 8))
+            guard let p, viewport > 0 else { return }
+            position.scrollTo(x: Indicator.offset(center: p.midX + 4, viewport: viewport, content: content))
         }
     }
 
@@ -188,9 +247,34 @@ struct GroupStrip: View {
                 .buttonStyle(.plain)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { if active { frames[g.id] = $0 } }
                 .accessibilityLabel("\(g.title)，第 \(i + 1) 組，共 \(groups.count) 組，\(g.count) 篇")
+                .accessibilityAdjustableAction { way in
+                    guard let next = Indicator.step(from: g.id, by: way == .increment ? 1 : -1, in: groups.map(\.id)) else { return }
+                    pick(next)
+                    focus = next
+                }
+                .accessibilityFocused($focus, equals: active ? g.id : nil)
                 .accessibilityAddTraits(g.id == selected ? .isSelected : [])
                 .accessibilityIdentifier(active ? "group.\(g.id == ItemGroup.all ? "all" : g.id)" : "")
             }
         }
+    }
+}
+
+// 只認水平輕掃，跟清單的上下捲動並存
+private struct HorizontalSwipe: UIGestureRecognizerRepresentable {
+    let direction: UISwipeGestureRecognizer.Direction
+    let action: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Side { Side() }
+    func makeUIGestureRecognizer(context: Context) -> UISwipeGestureRecognizer {
+        let g = UISwipeGestureRecognizer()
+        g.direction = direction
+        g.delegate = context.coordinator
+        return g
+    }
+    func handleUIGestureRecognizerAction(_ g: UISwipeGestureRecognizer, context: Context) { action() }
+
+    final class Side: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool { true }
     }
 }
