@@ -145,6 +145,11 @@ struct GroupPager: View {
             .onScrollPhaseChange { _, phase in if phase == .idle, restored, turning == nil { pager.rest(ids) } }
             .opacity(dim ? 0 : 1)
             .ignoresSafeArea()
+            // 寬度剛變時內容總寬還是舊的，最後一組會超出範圍、被擋在前一組；總寬換新之後再捲一次
+            .onScrollGeometryChange(for: Double.self) { $0.contentSize.width } action: { _, all in
+                guard turning != nil, let id = pager.settled, let i = ids.firstIndex(of: id) else { return }
+                position.scrollTo(x: Double(i) * all / Double(ids.count))
+            }
             // 轉向後位置還照舊寬度算，會停在兩組中間，所以捲回記住的那一組
             .onGeometryChange(for: Double.self) { $0.size.width } action: { old, new in
                 guard old > 0, restored, let id = pager.settled, let i = ids.firstIndex(of: id) else { return }
