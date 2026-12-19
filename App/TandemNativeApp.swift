@@ -13,6 +13,7 @@ struct TandemNativeApp: App {
 
     init() {
         let store = Self.makeStore()
+        store.openEarly() // 在背景先讀書櫃，跟系統搭第一個畫面同時進行
         _store = State(initialValue: store)
         let playback = Playback(store.playback)
         _playback = State(initialValue: playback)
