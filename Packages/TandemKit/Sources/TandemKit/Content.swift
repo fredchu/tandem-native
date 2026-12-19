@@ -272,7 +272,7 @@ struct Pictures: Sendable {
             case .content:
               result.broken.insert(path)
               answered = true
-            case .cancelled, .identity: break
+            case .cancelled, .identity, .storage: break
             default: result.shaky.insert(path)
             }
           }

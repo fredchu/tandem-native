@@ -174,6 +174,7 @@ enum Trouble: Error {
   case identity  // 身分沒帶到，再試別篇也一樣
   case offline  // 確定連不上
   case timeout, server  // 可能只是這一篇，連續幾篇才算伺服器的問題
+  case storage  // 手機存不進去，多半是沒空間。塞滿時資料庫說的是「打不開檔案」
   init(_ error: Error) {
     switch error {
     case let known as Trouble: self = known
@@ -193,6 +194,9 @@ enum Trouble: Error {
       case .timedOut: self = .timeout
       default: self = .offline
       }
+    case is DatabaseError: self = .storage
+    case let e as NSError where e.domain == NSPOSIXErrorDomain || e.domain == NSCocoaErrorDomain && 512..<768 ~= e.code:
+      self = .storage
     default: self = .server
     }
   }
@@ -206,7 +210,7 @@ struct Streak {
     switch trouble {
     case nil, .content: count = 0
     case .cancelled, .identity: return true
-    case .offline, .timeout, .server: count += 1
+    case .offline, .timeout, .server, .storage: count += 1
     }
     return count >= Self.limit
   }

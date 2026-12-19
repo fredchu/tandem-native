@@ -202,7 +202,7 @@ import Testing
   }
 
   // ---------- 正在播本機檔時移除 ----------
-  // 照樣播；真的播不下去時，再按一次播放就從同一秒改成串流。
+  // 照樣播；真的播不下去時，自己從同一秒改成串流接著播，不用再按一次。
   @Test func removedWhilePlayingThenPlayStreams() async throws {
     let s = await store(), p = s.playback
     _ = try saved(s)
@@ -213,8 +213,7 @@ import Testing
     s.removeAudio("a")
     #expect(p.phase == .playing)
     fake.heard(.failed(.unreadable))
-    p.toggle()
-    await wait("改成串流") { p.phase == .playing && fake.opens.last?.isFileURL == false }
+    await wait("自己改成串流") { p.phase == .playing && fake.opens.last?.isFileURL == false }
     #expect(!p.isLocal && p.elapsed == 5)
   }
 

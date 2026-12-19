@@ -177,10 +177,9 @@ import Testing
     await server.hold("/api/progress/a")
     let start = ContinuousClock.now
     p.play("a")
-    await wait { p.phase == .playing }
-    let took = ContinuousClock.now - start
-    print("耗時 伺服器不回進度時開播：\(took)")
-    #expect(took < .seconds(8))  // 平常約一秒半；放寬是因為電腦忙時會慢
+    await wait { p.phase == .playing }  // 伺服器還卡著沒放行，等到就表示沒在等它
+    print("耗時 伺服器不回進度時開播：\(ContinuousClock.now - start)")
+    #expect(await server.isHolding)
     await server.release()
   }
   @Test func bookOnlyReadStartsInTheSameChapter() async {
@@ -293,6 +292,31 @@ import Testing
     fake.heard(failed ? .failed(.notOnDevice) : .stalled)
     await wait { p.phase == .playing && fake.opens.count == 2 }
     #expect(fake.opens.last?.isFileURL == true && fake.position == 7 && p.elapsed == 7)
+  }
+  // 本機檔剛被移除，播放器又出錯：不是檔案壞掉，改用串流從同一秒接著播。
+  @Test(arguments: [true, false]) func removedFileContinuesAsStream(_ playing: Bool) async throws {
+    let s = await store(), p = s.playback
+    let url = try save(s)
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.run(7)
+    if !playing { p.toggle() }
+    s.update("a") { $0.audio = nil }
+    try FileManager.default.removeItem(at: url)
+    fake.heard(.failed(.unreadable))
+    await wait { p.phase == (playing ? .playing : .paused) && fake.opens.count == 2 && fake.position == 7 }
+    #expect(fake.opens.last?.isFileURL == false && p.elapsed == 7)
+    fake.heard(.failed(.unreadable))  // 串流也說壞掉，才是真的壞掉
+    #expect(p.phase == .failed(.unreadable) && fake.opens.count == 2)
+  }
+  // 檔案還在、卻真的播不了：照實說。
+  @Test func brokenFileStillSaysSo() async throws {
+    let s = await store(), p = s.playback
+    _ = try save(s)
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.heard(.failed(.unreadable))
+    #expect(p.phase == .failed(.unreadable) && fake.opens.count == 1)
   }
   @Test func pausedStreamSwitchesWhenSaved() async throws {
     let s = await store(), p = s.playback

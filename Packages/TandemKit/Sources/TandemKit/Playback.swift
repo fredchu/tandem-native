@@ -249,6 +249,18 @@ public final class PlaybackController {
     showPhase()
     return true
   }
+  // 本機檔剛被移除，播放器又出錯：不是檔案壞掉，從同一秒改用串流。
+  private func useStream() -> Bool {
+    guard opened, isLocal, let itemID, let sound, let store, store.audioFile(itemID, sound.url) == nil,
+      let url = store.streamURL(sound.url)
+    else { return false }
+    isLocal = false
+    trouble = nil
+    job += 1
+    open(url, at: elapsed, keep: core.unfinished)
+    showPhase()
+    return true
+  }
   /// 音檔剛存好。正在順順地播就不動它，等停下來或卡住再換。
   func audioSaved(_ id: String) { if id == itemID, phase != .playing { _ = useLocal() } }
 
@@ -258,7 +270,7 @@ public final class PlaybackController {
       guard opened, !core.ready else { return }
       if let length = player.length, length > 0 { duration = length }
       start(core.becameReady())
-    case .failed(let reason): if !useLocal() { fail(reason) }
+    case .failed(let reason): if !useLocal(), !useStream() { fail(reason) }
     case .stalled: _ = useLocal()
     case .ended:
       guard opened else { return }
