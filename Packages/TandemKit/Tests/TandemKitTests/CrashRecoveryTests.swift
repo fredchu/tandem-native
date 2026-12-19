@@ -16,7 +16,9 @@ extension WebViewTests {
     await wait { s.records["a"]?.local != nil }
     let place = await top(session)
     session.webView.perform(NSSelectorFromString("_killWebContentProcess"))
-    await wait { loads == 2 && session.isReady }
+    await wait { !session.isReady }
+    await wait { session.isReady }
+    #expect(loads == 2)
     #expect(abs(await top(session) - place) <= 1)
     await session.close()
   }
@@ -29,7 +31,9 @@ extension WebViewTests {
     await show(session)
     for expected in 2...3 {
       session.webView.perform(NSSelectorFromString("_killWebContentProcess"))
-      await wait { loads == expected && session.isReady }
+      await wait { !session.isReady }
+      await wait { session.isReady }
+      #expect(loads == expected)
       #expect(session.failure == nil)
     }
     await session.close()
