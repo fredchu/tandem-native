@@ -37,6 +37,9 @@ enum SoundEvent {
   private var status: NSKeyValueObservation?, clock: Any?
 
   init() {
+    #if targetEnvironment(simulator) || os(macOS)
+      player.isMuted = true  // 測試不出聲，真的手機才出聲
+    #endif
     #if os(iOS)
       player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
     #endif
