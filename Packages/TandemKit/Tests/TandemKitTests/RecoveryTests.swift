@@ -53,3 +53,23 @@ import Testing
     #expect(s.items.first(where:{$0.id=="3"})?.title == "新版")
   }
 }
+
+extension RecoveryTests {
+  @Test func currentIDFollowsChainAcrossRelaunch() async {
+    let s = f.store()
+    await f.demo.set([1])
+    await s.refresh()
+    await f.demo.set([2],moved:["1"])
+    await s.refresh()
+    await f.demo.set([3],moved:["2"])
+    await s.refresh()
+    let next = f.store()
+    next.fetch = { _ in throw URLError(.notConnectedToInternet) }
+    await next.refresh()
+    #expect(next.currentID(for:"1") == "3")
+    #expect(next.currentID(for:"2") == "3")
+  }
+  @Test func currentIDReturnsInputWhenUnknown() {
+    #expect(f.store().currentID(for:"unknown") == "unknown")
+  }
+}

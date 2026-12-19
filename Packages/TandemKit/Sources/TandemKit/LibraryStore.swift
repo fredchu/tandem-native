@@ -109,6 +109,7 @@ public final class LibraryStore {
         }
         if row.entry.progress == nil { row.entry.progress = old.entry.progress }
         old.pinned = false
+        old.successor = e.id
         next[id] = old
       }
       next[e.id] = row
@@ -167,5 +168,15 @@ public final class LibraryStore {
   }
   public func openReader(_ id: String) async throws(ReaderError) -> ReaderSession {
     throw .notOnDevice
+  }
+}
+extension LibraryStore {
+  public func currentID(for oldID: String) -> String {
+    var current = oldID
+    var seen = Set<String>()
+    while seen.insert(current).inserted, let next = records[current]?.successor {
+      current = next
+    }
+    return current
   }
 }

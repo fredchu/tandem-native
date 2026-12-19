@@ -38,6 +38,7 @@ struct Record: Codable, Sendable {
   var visible = true, pinned = false
   var local: Position?, conflict: Position?, baseAt: Int64?, verifying: Position?
   var dead = false
+  var successor: String?
   var text = LocalState.none, images = LocalState.none
   var item: LibraryItem {
     let e = entry
