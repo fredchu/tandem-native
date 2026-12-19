@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TandemKit
 
 enum ThemeChoice: Hashable, Codable { case system, fixed(ThemeID) }
 
@@ -18,6 +19,7 @@ final class AppSettings {
         var group: [String: String] = [:]
         var anchor: [String: ScrollAnchor] = [:]
         var bookList = false
+        var typography: ReaderTypography?
         var fontSize = 17.0
         var lineHeight = 1.85
     }
@@ -40,6 +42,7 @@ final class AppSettings {
     var sort: SortKey { get { s.sort } set { s.sort = newValue } }
     var overrides: [String: Shelf] { get { s.overrides } set { s.overrides = newValue } }
     var bookList: Bool { get { s.bookList } set { s.bookList = newValue } }
+    var typography: ReaderTypography { get { s.typography ?? .init() } set { s.typography = newValue } }
     var fontSize: Double { get { s.fontSize } set { s.fontSize = newValue } }
     var lineHeight: Double { get { s.lineHeight } set { s.lineHeight = newValue } }
 
