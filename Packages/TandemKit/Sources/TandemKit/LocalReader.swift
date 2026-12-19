@@ -19,6 +19,13 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
       resources["/" + name] = Bundle.module.url(
         forResource: name, withExtension: nil, subdirectory: "Reader")
     }
+    for folder in ["fonts", "fonts/noto-serif-tc", "fonts/lxgw-wenkai-tc"] {
+      for type in ["css", "woff2"] {
+        for file in Bundle.module.urls(forResourcesWithExtension: type, subdirectory: "Reader/" + folder) ?? [] {
+          resources["/\(folder)/\(file.lastPathComponent)"] = file
+        }
+      }
+    }
     add(content)
   }
   // 同一版檔案補了新圖時更新對照。回傳是否真的多了東西。
@@ -116,7 +123,8 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     switch url.path {
     case "/index.html": mime = "text/html"
     case "/reader.js": mime = "application/javascript"
-    case "/reader.css": mime = "text/css"
+    case "/reader.css", "/fonts/fonts.css": mime = "text/css"
+    case let p where p.hasPrefix("/fonts/"): mime = "font/woff2"
     case let p where p.hasPrefix("/api/css/"): mime = "text/css"
     case let p where p.hasPrefix("/api/vtt/"): mime = "text/vtt"
     case let p
