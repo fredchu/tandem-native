@@ -110,7 +110,8 @@ import WebKit
     try await s.disk?.queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA query_only=1") }
     #expect(await s.pictures("a", room: .max) == .storage)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder).sorted() == before)
-    #expect(box.asked == 6 && s.records["a"]?.images != .complete)
+    // 大約每秒登記一次，存不進去就提早停，所以不一定抓滿六張
+    #expect((1...6).contains(box.asked) && s.records["a"]?.images != .complete)
     // 騰出空間後再抓就好
     try await s.disk?.queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA query_only=0") }
     #expect(await s.pictures("a", room: .max) == nil)
