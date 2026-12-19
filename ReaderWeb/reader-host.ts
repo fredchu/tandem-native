@@ -128,7 +128,7 @@ async function openAt(n:number,pos:any){
   if(mine!==turn)return false
   applyFlow()
   book.resetScroll()
-  book.paintMarks()
+  marksUI.paint()
   length=book.ix?.T.length??0
   target=pos
   touched=false
