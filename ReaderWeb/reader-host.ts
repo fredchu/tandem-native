@@ -11,8 +11,10 @@ function overall(frac:number){
   const total=sum(item.chapters)
   return item.kind==='epub'&&total?Math.min(1,(sum(item.chapters.slice(0,ch))+frac*(item.chapters[ch]?.chars||0))/total):frac
 }
+// 畫面拆掉時內文卡還留著舊大小，要連視窗一起看，不然會量出錯的位置
+const measurable=()=>host.isConnected&&innerWidth>0&&innerHeight>0&&host.clientWidth>0&&host.clientHeight>0
 function currentPos(){
-  if(loading||!host.isConnected||!host.clientWidth||!host.clientHeight)return lastGood
+  if(loading||!measurable())return lastGood
   const {item,ch}=book
   const {off,ctx,frac}=book.topPos()
   const all=overall(frac)
@@ -48,7 +50,17 @@ function place(pos:any){
   else if(pos?.off!=null)book.scrollToOff(pos.off)
   else if(range)book.scrollToRange(range,'center',false)
   else if(pos?.frac!=null)book.frac=pos.frac
+  pin()
   hush()
+}
+// 引擎用相對捲動。iOS 在同一幀剛重排時會把那段距離套用兩次，最後改用絕對位置蓋過去
+function pin(){
+  for(const axis of ['scrollTop','scrollLeft'] as const){
+    const to=host[axis]
+    if(!to)continue
+    host[axis]=to-Math.sign(to)
+    host[axis]=to
+  }
 }
 // 內文的圖與字型都在本機，等它們排好再定位，不然位置會被推走
 function settled(){
@@ -145,7 +157,7 @@ function apply(style:any){
 }
 host.addEventListener('scroll',()=>{
   // 大小剛變時的捲動是版面擠出來的，不是使用者
-  if(loading||!host.clientWidth||!host.clientHeight||size[0]!==host.clientWidth||size[1]!==host.clientHeight)return
+  if(loading||!measurable()||size[0]!==host.clientWidth||size[1]!==host.clientHeight)return
   if(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)return
   quiet=[NaN,NaN]
   touched=true
@@ -160,7 +172,7 @@ host.addEventListener('scroll',()=>{
 })
 new ResizeObserver(()=>{
   const [w,h]=[host.clientWidth,host.clientHeight]
-  if(loading||!w||!h||(w===size[0]&&h===size[1]))return
+  if(loading||!measurable()||(w===size[0]&&h===size[1]))return
   // 橫排只有高度變（工具列收放）時文字不會重排，不必動
   if(w===size[0]&&size[1]&&book.flow==='y'){size=[w,h];return}
   restore()

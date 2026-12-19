@@ -69,3 +69,34 @@ import Testing
     #expect(s.status.pendingWrites == 1)
   }
 }
+
+// 對真的示範伺服器寫一次、另一台再寫一次。只連本機。
+@Test @MainActor func demoServerRoundTrip() async throws {
+  guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init)
+  else { return }
+  let env = TandemEnvironment(
+    baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: Fixture().root, allowsWrites: true)
+  let s = LibraryStore(environment: env)
+  await s.refresh()
+  await s.settle()
+  let id = try #require(s.items.last { $0.kind == .md }?.id)
+  func server() async throws -> Position {
+    try JSONDecoder().decode(
+      Position.self, from: await Transport.send(env, "/api/progress/" + id))
+  }
+  let now = Int64(Date().timeIntervalSince1970 * 1000)
+  s.read(id, Position(ch: 0, off: Int(now % 1000), frac: 0.3, all: 0.3, at: now))
+  await s.flush()
+  #expect(try await server().at == now && s.status.pendingWrites == 0)
+
+  let other = Position(ch: 0, off: 2000, frac: 0.7, all: 0.7, at: now + 5)
+  _ = try await Transport.send(env, "/api/progress/" + id, JSONEncoder().encode(other))
+  s.read(id, Position(ch: 0, off: 5, frac: 0.1, all: 0.1, at: now + 9))
+  await s.flush()
+  #expect(s.records[id]?.conflict?.off == 2000)
+  #expect(try await server().off == 2000)
+  s.choose(id, .here)
+  await s.flush()
+  #expect(try await server().off == 5 && s.status.pendingWrites == 0)
+  #expect(s.records[id]?.conflict == nil)
+}

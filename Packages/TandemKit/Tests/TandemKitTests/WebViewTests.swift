@@ -1,0 +1,289 @@
+#if os(iOS)
+  import Foundation
+  import Network
+  import Synchronization
+  import Testing
+  import UIKit
+  import WebKit
+
+  @testable import TandemKit
+
+  // 用真的 WKWebView。只在 iOS 模擬器跑。
+  @MainActor @Suite(.serialized) struct WebViewTests {
+    let server = Server()
+    let f = Fixture()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+
+    func text(_ word: String = "內文", _ count: Int = 200) -> String {
+      (0..<count).map { "<p id='p\($0)'>第\($0)段\(word)，清晨的河岸有鳥兒飛過。</p>" }.joined()
+    }
+    var png: Data {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      return UIGraphicsImageRenderer(size: CGSize(width: 40, height: 300), format: format).pngData {
+        UIColor.red.setFill()
+        $0.fill(CGRect(x: 0, y: 0, width: 40, height: 300))
+      }
+    }
+    func store(_ html: String? = nil) async -> LibraryStore {
+      await server.set(text: html ?? text(), image: png)
+      let s = f.store()
+      s.fetch = { [server] in try await server.get($0) }
+      s.wifi = true
+      s.setPolicy(.init(images: .all))
+      await s.refresh()
+      await s.settle()
+      return s
+    }
+    func show(_ session: ReaderSession) async {
+      window.isHidden = false
+      session.webView.frame = window.bounds
+      window.addSubview(session.webView)
+      await wait { session.isReady || session.failure != nil }
+      #expect(session.isReady && session.failure == nil)
+    }
+    func wait(_ test: () async -> Bool) async {
+      for _ in 0..<1000 {
+        if await test() { return }
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      Issue.record("等了十秒還沒發生")
+    }
+    func js(_ session: ReaderSession, _ script: String) async -> Any? {
+      do { return try await session.webView.callAsyncJavaScript(script, contentWorld: .page) } catch {
+        Issue.record(error)
+        return nil
+      }
+    }
+    func scroll(_ session: ReaderSession, _ y: Int) async {
+      _ = await js(session, "document.querySelector('main').scrollTop=\(y)")
+    }
+    // 讀到哪一段：跟存進度同一個量法
+    func top(_ session: ReaderSession) async -> Int {
+      let all = await js(
+        session,
+        "const h=document.querySelector('main').getBoundingClientRect();for(const p of document.querySelectorAll('p[id]'))if(p.getBoundingClientRect().bottom>h.top+24)return Number(p.id.slice(1));return -9"
+      )
+      return all as? Int ?? -9
+    }
+
+    @Test func readsLocalFilesAndNeverTouchesNetwork() async throws {
+      let hits = Mutex(0)
+      let listener = try NWListener(using: .tcp, on: .any)
+      listener.newConnectionHandler = { connection in
+        hits.withLock { $0 += 1 }
+        connection.cancel()
+      }
+      listener.start(queue: .global())
+      await wait { (listener.port?.rawValue ?? 0) != 0 }
+      let base = "http://127.0.0.1:\(listener.port!.rawValue)"
+      let evil =
+        "<style>@import url('\(base)/i.css');p{background:url(\(base)/bg.png)}</style><link rel='stylesheet' href='\(base)/l.css'><img src='\(base)/x.png'><iframe src='\(base)/f'></iframe><video src='\(base)/v.mp4' autoplay></video><script>window.bad=1</script><img src='tandem://local/none' onerror='window.bad=1'>"
+      let s = await store(evil + text())
+      let session = try await s.openReader("a")
+      await show(session)
+      #expect(await (js(session, "return document.body.innerText") as? String)?.contains("第199段內文") == true)
+      #expect(
+        await js(session, "return document.querySelector('img[src^=\"/api/img\"]').naturalHeight") as? Int == 300)
+      #expect(await js(session, "return window.bad===undefined") as? Bool == true)
+      let blocked = await js(
+        session,
+        "let n=0;for(const u of ['\(base)/a','https://example.com/'])try{await fetch(u)}catch{n++};try{new WebSocket('ws'+'\(base)'.slice(4))}catch{n++};navigator.sendBeacon?.('\(base)/b');const i=new Image;i.src='\(base)/late.png';document.body.append(i);location.href='\(base)/go';return n"
+      )
+      #expect((blocked as? Int ?? 0) >= 2)
+      try await Task.sleep(for: .seconds(1))
+      #expect(hits.withLock { $0 } == 0)
+      #expect(await js(session, "return location.href") as? String == "tandem://local/index.html")
+      // 對照：同一台假伺服器，沒有防護的網頁真的連得到，證明上面的 0 不是量錯。
+      let open = WKWebView(frame: window.bounds)
+      window.addSubview(open)
+      open.loadHTMLString("<img src='\(base)/x.png'>", baseURL: URL(string: base))
+      await wait { hits.withLock { $0 } > 0 }
+      listener.cancel()
+    }
+
+    @Test func scrollThenTearDownKeepsPlaceAndReopensThere() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      var scrolls = [ReaderScroll]()
+      session.onScroll = { scrolls.append($0) }
+      await show(session)
+      #expect(s.records["a"]?.local == nil)
+      await scroll(session, 3000)
+      await wait { s.records["a"]?.local != nil }
+      let place = await top(session)
+      let saved = try #require(s.records["a"]?.local)
+      #expect(scrolls == [.down])
+      #expect((0.05..<0.95).contains(saved.all ?? 0) && abs(session.overall - (saved.all ?? 0)) < 0.001)
+      session.webView.frame = .zero
+      try await Task.sleep(for: .milliseconds(300))
+      session.webView.removeFromSuperview()
+      await session.close()
+      #expect(s.records["a"]?.local?.off == saved.off)
+      #expect(s.records["a"]?.local?.all == saved.all)
+
+      let cold = f.store()
+      cold.fetch = { _ in throw URLError(.notConnectedToInternet) }
+      await cold.refresh()
+      let again = try await cold.openReader("a")
+      await show(again)
+      #expect(abs(await top(again) - place) <= 1)
+      #expect(abs(again.overall - (saved.all ?? 0)) < 0.01)
+      let before = cold.records["a"]?.local
+      await again.close()
+      #expect(cold.records["a"]?.local == before)  // 沒動過就不改時間
+    }
+
+    @Test func leavingRightAfterScrollKeepsTheNewPlace() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      await scroll(session, 8000)
+      await wait { session.overall > 0 }
+      await session.close()
+      #expect(abs((s.records["a"]?.local?.all ?? 0) - session.overall) < 0.001)
+      #expect(session.overall > 0.1)
+    }
+
+    @Test func crashedPageComesBackToTheSamePlace() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      await scroll(session, 3000)
+      await wait { s.records["a"]?.local != nil }
+      let place = await top(session)
+      session.webView.perform(NSSelectorFromString("_killWebContentProcess"))
+      await wait { !session.isReady }
+      await wait { session.isReady }
+      #expect(abs(await top(session) - place) <= 1)
+      await session.close()
+    }
+
+    @Test func rotationAndFontSizeKeepThePlace() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      await scroll(session, 3000)
+      await wait { s.records["a"]?.local != nil }
+      let place = await top(session)
+      session.webView.frame = CGRect(x: 0, y: 0, width: 700, height: 390)
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(abs(await top(session) - place) <= 1)
+      var style = ReaderStyle()
+      style.fontSize = 28
+      style.theme = "night"
+      session.apply(style)
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(abs(await top(session) - place) <= 1)
+      await session.close()
+    }
+
+    @Test func openVersionSurvivesBackgroundUpdate() async throws {
+      let s = await store()
+      let old = try #require(s.records["a"]?.bundle?.folder)
+      let session = try await s.openReader("a")
+      await show(session)
+      await server.set(text: text("新版"), image: png)
+      await s.cache("a")
+      #expect(s.records["a"]?.bundle?.folder != old)
+      let dir = f.root.appendingPathComponent(old)
+      #expect(FileManager.default.fileExists(atPath: dir.path))
+      #expect(await js(session, "return (await fetch('/api/md/a')).status") as? Int == 200)
+      await session.close()
+      #expect(!FileManager.default.fileExists(atPath: dir.path))
+      let next = try await s.openReader("a")
+      await show(next)
+      #expect(await (js(next, "return document.body.innerText") as? String)?.contains("新版") == true)
+      await next.close()
+    }
+
+    @Test func imagesAppearWhenTheyArrive() async throws {
+      await server.set(status: ["/img/": 503])
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      #expect(session.missingImages == 1)
+      await server.set(status: [:])
+      await s.refresh()
+      await s.settle()
+      #expect(session.missingImages == 0)
+      await wait {
+        await js(session, "return document.querySelector('img').naturalHeight") as? Int == 300
+      }
+      await session.close()
+    }
+
+    @Test func conflictAsksThenJumps() async throws {
+      let s = await store()
+      s.update("a") {
+        $0.local = Position(ch: 0, off: 100, all: 0.02, at: 100)
+        $0.entry.progress = Position(ch: 0, all: 0.5, at: 200)
+      }
+      let session = try await s.openReader("a")
+      await show(session)
+      #expect(session.conflict?.overall == 0.5 && session.conflict?.chapterTitle == "章")
+      #expect(session.overall < 0.1)
+      session.resolve(.there)
+      await wait { s.records["a"]?.local?.off != nil && session.overall > 0.4 }
+      #expect(session.conflict == nil && abs(session.overall - 0.5) < 0.02)
+      #expect((s.records["a"]?.local?.at ?? 0) > 200)
+      await session.close()
+    }
+
+    // 真的示範書庫：同步後斷線，每一項都要打得開、有字。
+    @Test func everyDemoItemOpensOffline() async throws {
+      guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init)
+      else { return }
+      let s = LibraryStore(
+        environment: .init(
+          baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: f.root, allowsWrites: false))
+      await s.refresh()
+      await s.settle()
+      for item in s.items where item.text != .complete { await s.cache(item.id) }
+      s.fetch = { _ in throw URLError(.notConnectedToInternet) }
+      #expect(s.items.count >= 30)
+      var slowest = 0.0
+      var reopened = 0
+      for item in s.items {
+        let start = Date()
+        let session = try await s.openReader(item.id)
+        await show(session)
+        slowest = max(slowest, Date().timeIntervalSince(start))
+        let length = await js(session, "return document.querySelector('.bk').innerText.length") as? Int
+        #expect((length ?? 0) > 50, "\(item.title)")
+        #expect(session.chapters.count == item.chapters)
+        if item.kind == .epub {
+          let last = session.chapters.count - 1
+          session.go(chapter: last)
+          await wait { session.chapter == last }
+          #expect(session.overall > 0.3)
+          await wait { s.records[item.id]?.local?.ch == last }
+        }
+        // 捲到四成，關掉，重開要在同一處。直排是往左捲。
+        let long = await js(
+          session,
+          "const h=document.querySelector('main'),x=h.scrollWidth-h.clientWidth,y=h.scrollHeight-h.clientHeight;if(document.body.dataset.flow==='vrl')h.scrollLeft=-x*.4;else h.scrollTop=y*.4;return Math.max(x,y)>200"
+        )
+        if long as? Bool == true {
+          let before = s.records[item.id]?.local
+          await wait { s.records[item.id]?.local != before && s.records[item.id]?.local != nil }
+          let saved = s.records[item.id]?.local
+          session.webView.removeFromSuperview()
+          await session.close()
+          let again = try await s.openReader(item.id)
+          await show(again)
+          #expect(again.chapter == saved?.ch)
+          let now = await js(again, "return reader.currentPos().off") as? Int ?? -999
+          #expect(abs(now - (saved?.off ?? 0)) <= 30, "\(item.title) \(now) \(saved?.off ?? -1)")
+          again.webView.removeFromSuperview()
+          await again.close()
+          reopened += 1
+        } else {
+          session.webView.removeFromSuperview()
+          await session.close()
+        }
+      }
+      print("示範書庫 \(s.items.count) 項離線全開，最慢 \(slowest) 秒；\(reopened) 項夠長，重開回到原位")
+    }
+  }
+#endif

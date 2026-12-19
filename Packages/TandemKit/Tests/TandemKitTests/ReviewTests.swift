@@ -10,6 +10,12 @@ actor Server {
   var status = [String: Int]()  // 路徑含這段字就回這個代碼
   var down = Set<String>()  // 路徑含這段字就斷線
   var log = [String]()
+  var text = "<p>內文</p>"
+  var image = Data(count: 1000)
+  func set(text: String, image: Data) {
+    self.text = text
+    self.image = image
+  }
   var moved = [String: [String]]()
   var progress = [String: String]()
   private var gates = Set<String>()
@@ -62,9 +68,9 @@ actor Server {
       ])
     case "md":
       let images = pictures.map { "<img src='\($0.replacingOccurrences(of: "ID", with: id))'>" }
-      return try JSONEncoder().encode(["html": "<p>內文</p>" + images.joined()])
+      return try JSONEncoder().encode(["html": text + images.joined()])
     case "marks": return Data("[]".utf8)
-    case "img": return Data(count: 1000)
+    case "img": return image
     case "progress":
       return Data((progress[path] ?? (path.hasSuffix("history") ? "[]" : "{}")).utf8)
     default: throw HTTPFailure(code: 404)
