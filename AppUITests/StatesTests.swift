@@ -142,4 +142,22 @@ nonisolated final class StatesTests: XCTestCase {
         XCTAssertFalse(app.buttons["有網路時幫我存"].exists, "空間滿了，有網路也存不進來")
         XCTAssertTrue(app.buttons["再試一次"].isHittable)
     }
+
+    // 有幾項解不開：設定頁要說得出來，也要說原本的還在；平常看不到這一段
+    @MainActor func testUnreadableItemsInSettings() {
+        launch(nil, ["-demo", "-unreadable"])
+        app.buttons["設定"].tap()
+        let row = app.staticTexts["看不懂的"]
+        for _ in 0..<4 where !text("原本存好的都還在").isHittable { app.collectionViews.firstMatch.swipeUp() }
+        shot("stateUnreadable")
+        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(app.staticTexts["3 項"].exists)
+        XCTAssertTrue(text("原本存好的都還在").isHittable)
+        app.terminate()
+        launch(nil, ["-demo"])
+        app.buttons["設定"].tap()
+        for _ in 0..<4 where !app.staticTexts["版本"].isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(app.staticTexts["版本"].isHittable)
+        XCTAssertFalse(row.exists)
+    }
 }

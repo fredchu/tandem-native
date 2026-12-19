@@ -302,6 +302,10 @@ struct SettingsView: View {
                     LabeledContent("還沒送出的進度與畫線", value: "\(store.status.pendingWrites) 筆")
                     if store.status.deadWrites > 0 { LabeledContent("送不出去的", value: "\(store.status.deadWrites) 筆") }
                 }
+                if store.status.unreadableItems > 0 {
+                    Section { LabeledContent("看不懂的", value: "\(store.status.unreadableItems) 項") }
+                        footer: { Text("這一版看不懂這幾項，先跳過，其他照常更新。手機裡原本存好的都還在。") }
+                }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }
             }.listRowBackground(palette.tape2) }
             .tapeBackground()
