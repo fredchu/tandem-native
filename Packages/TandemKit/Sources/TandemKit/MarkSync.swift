@@ -90,7 +90,10 @@ extension LibraryStore {
     }
     annotations.queue = queue
     annotations.revisions[id, default: 0] += 1
-    if let sorted { annotations.lists[id] = sorted }
+    if let sorted {
+      annotations.lists[id] = sorted
+      readers[id]?.session?.paintMarks()
+    }
     counts()
   }
 

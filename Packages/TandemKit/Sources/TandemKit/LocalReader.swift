@@ -44,7 +44,7 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     config.websiteDataStore = .nonPersistent()
     config.setURLSchemeHandler(self, forURLScheme: "tandem")
     config.userContentController.add(self, name: "reader")
-    let view = WKWebView(frame: .zero, configuration: config)
+    let view = MarkWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     #if os(iOS)
       // 捲動的是頁面裡的內文卡，外層不捲，邊界由 ReaderStyle 的留白決定。

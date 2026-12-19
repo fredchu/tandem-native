@@ -27,7 +27,7 @@ public final class ReaderSession {
     var itemData: Data, marksData: Data
     var content: Content
   }
-  @ObservationIgnored private var store: LibraryStore?
+  @ObservationIgnored var store: LibraryStore?
   @ObservationIgnored private var book: Book?
   @ObservationIgnored private var local: LocalReader?
   @ObservationIgnored private var style: ReaderStyle?
@@ -53,6 +53,7 @@ public final class ReaderSession {
       },
       webView: local.makeView())
     self.store = store
+    (webView as? MarkWebView)?.readerSession = self
     self.book = book
     self.local = local
     store.prepareMarks(item.id, book)
@@ -167,6 +168,7 @@ public final class ReaderSession {
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
         isReady = true
+        paintMarks()
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {
@@ -177,6 +179,7 @@ public final class ReaderSession {
   }
 
   private func receive(_ message: [String: Any]) {
+    receiveMark(message)
     if let length = message["length"] as? Int { documentLength = length }
     if let value = message["position"] as? [String: Any],
       let data = try? JSONSerialization.data(withJSONObject: value),
@@ -289,11 +292,11 @@ public final class ReaderSession {
     }
   }
 
-  private func call(_ script: String, _ arguments: [String: Any]) {
+  func call(_ script: String, _ arguments: [String: Any]) {
     let view = webView
     Task { _ = try? await view.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page) }
   }
-  private func json(_ value: some Encodable) -> Any {
+  func json(_ value: some Encodable) -> Any {
     (try? JSONEncoder().encode(value)).flatMap(object) ?? NSNull()
   }
   private func object(_ data: Data) -> Any? { try? JSONSerialization.jsonObject(with: data) }

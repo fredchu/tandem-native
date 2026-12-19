@@ -1,3 +1,4 @@
+import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
@@ -5,6 +6,7 @@ let target:any=null, touched=false  // 使用者捲動前，版面一變就回�
 let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
+const marksUI=annotations(()=>book,post)
 function overall(frac:number){
   const {item,ch}=book
   const sum=(chapters:Item['chapters'])=>chapters.reduce((a,c)=>a+(c.chars||0),0)
@@ -169,6 +171,7 @@ function apply(style:any){
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
   },
+  ...marksUI,
   jump,apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
@@ -222,6 +225,7 @@ host.addEventListener('load',()=>{if(!loading&&!touched)place(target)},true)
 host.addEventListener('click',event=>{
   event.preventDefault()
   if(loading||getSelection()?.isCollapsed===false)return
+  if(marksUI.tap(event))return
   const el=event.target as HTMLElement
   const img=el.closest('img'),link=el.closest('a')
   const href=link?.getAttribute('href')??''

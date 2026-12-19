@@ -1,0 +1,47 @@
+import WebKit
+
+@MainActor final class MarkWebView: WKWebView {
+  var selection: ReaderSelection?
+  weak var readerSession: ReaderSession?
+
+  func choose(_ action: SelectionAction) {
+    guard let selection else { return }
+    self.selection = nil
+    evaluateJavaScript("getSelection()?.removeAllRanges()")
+    readerSession?.onSelection?(selection, action)
+  }
+
+  #if os(iOS)
+  override func buildMenu(with builder: any UIMenuBuilder) {
+    super.buildMenu(with: builder)
+    guard selection != nil, builder.menu(for: .standardEdit) != nil else { return }
+    let highlight = UIAction(title: "畫線") { [weak self] _ in self?.choose(.highlight) }
+    let note = UIAction(title: "寫備註") { [weak self] _ in self?.choose(.note) }
+    builder.insertSibling(UIMenu(options: .displayInline, children: [highlight, note]),
+      beforeMenu: .standardEdit)
+  }
+  #endif
+}
+
+extension ReaderSession {
+  func receiveMark(_ message: [String: Any]) {
+    if let value = message["selection"], let view = webView as? MarkWebView {
+      view.selection = (value as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        .flatMap { try? JSONDecoder().decode(ReaderSelection.self, from: $0) }
+    }
+    if let id = message["mark"] as? String,
+      let mark = store?.marks(for: item.id).first(where: { $0.id == id }) {
+      onMarkTap?(mark)
+    }
+  }
+
+  func paintMarks() {
+    guard isReady, let store else { return }
+    call("reader.setMarks(marks)", ["marks": json(store.marks(for: item.id))])
+  }
+
+  public func go(mark: ReaderMark) {
+    guard mark.item == item.id, !mark.unresolved, chapters.indices.contains(mark.ch) else { return }
+    call("await reader.jump(n, {off:start})", ["n": mark.ch, "start": mark.start])
+  }
+}

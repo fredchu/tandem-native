@@ -29,7 +29,3 @@ public struct ReaderMark: Identifiable, Codable, Hashable, Sendable {
 }
 
 public enum SelectionAction: Sendable { case highlight, note }
-
-extension ReaderSession {
-  public func go(mark: ReaderMark) {}
-}
