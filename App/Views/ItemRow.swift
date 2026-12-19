@@ -4,13 +4,15 @@ import TandemKit
 struct ItemRow: View {
     let item: LibraryItem
     var showsSource = true
+    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
-                Spacer(minLength: 0)
+                if !size.isAccessibilitySize { Spacer(minLength: 0) }
                 if item.hasConflict { Text("另一台讀到別處").font(.caption) }
                 if let mark { StateMark(kind: mark) }
             }
@@ -18,9 +20,9 @@ struct ItemRow: View {
             Text(item.title)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
-                .lineLimit(2)
+                .lineLimit(size.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(meta).font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(2)
+            Text(visualMeta).font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
             if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).padding(.top, 4) }
         }
         .padding(.vertical, 5)
@@ -39,17 +41,28 @@ struct ItemRow: View {
         }
     }
 
-    private var meta: String {
+    private var metadata: [String] {
         var p: [String] = []
         if let d = item.published { p.append(d.prec == "year" ? "\(d.date) 年" : d.date.replacingOccurrences(of: "-", with: "/")) }
         if showsSource { p.append(item.source) }
         if let a = item.audioDuration { p.append("有聲 \(Duration.short(a))") }
         if item.bilingual { p.append("中英對照") }
         if let x = item.progress { p.append(x >= 0.995 ? "讀完" : "讀到 \(Int((x * 100).rounded()))%") }
-        return p.joined(separator: " · ")
+        return p
     }
 
-    private var spoken: String { ([item.title, meta] + (mark.map { [$0.label] } ?? [])).joined(separator: "，") }
+    private var visualMeta: AttributedString {
+        let value = metadata.joined(separator: size.isAccessibilitySize ? "\n" : " · ")
+        var text = AttributedString(value)
+        for match in value.matches(of: /[0-9%]+/) {
+            if let range = Range(match.range, in: text) {
+                text[range].font = .numeral(14, relativeTo: .footnote, bold: false)
+            }
+        }
+        return text
+    }
+
+    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + (item.hasConflict ? ["另一台讀到別處"] : []) + (mark.map { [$0.label] } ?? [])).joined(separator: "，") }
 }
 
 struct ProgressLine: View {
@@ -131,7 +144,17 @@ struct ItemList: View {
 struct EmptyGroup: View {
     @Environment(LibraryStore.self) private var store
     var body: some View {
-        if !store.isLoaded { ProgressView() }
+        if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("正在把書櫃搬進手機").font(.headline)
+                ForEach(0..<3, id: \.self) { _ in
+                    VStack(alignment: .leading) {
+                        Text("TND-000").font(.footnote)
+                        Text("正在讀取書名與文章標題").font(.headline)
+                    }.redacted(reason: .placeholder).accessibilityHidden(true)
+                }
+            }.foregroundStyle(.secondary)
+        }
         else if store.items.isEmpty {
             ContentUnavailableView {
                 Label("書櫃還是空的", systemImage: "books.vertical")

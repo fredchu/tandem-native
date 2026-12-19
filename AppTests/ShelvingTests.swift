@@ -51,12 +51,13 @@ import Testing
     }
 
     @Test func sectionTitles() {
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 1
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 1))!
         func t(_ s: String?) -> String { Shelving.title(s.flatMap(Shelving.parse), now: now, calendar: cal) }
         #expect(t("2026-12-19") == "今天")
         #expect(t("2026-12-18") == "昨天")
-        #expect(t("2026-12-13") == "這七天")
+        #expect(t("2026-12-13") == "這週")
         #expect(t("2026-12-12") == "12 月")
         #expect(t("2025-03") == "2025 年 3 月")
         #expect(t(nil) == "沒有日期")
@@ -87,5 +88,26 @@ import Testing
         let h = Palette(.cassette).hex
         #expect(h.tape == 0x2A1C15 && h.tape2 == 0x3A2A21 && h.tapeInk == 0xD8C9BD && h.card == 0xFFFFFF)
         #expect(Palette(.night).hex.card == 0x1D1612 && Palette(.navy).hex.tapeInk == 0xD5DEEA)
+    }
+    @Test func keepAllUnopenedArrivals() {
+        let now = Date(timeIntervalSince1970: 9_000_000)
+        var items = (0..<68).map { item(String($0), .md, "來源", added: now.timeIntervalSince1970 - Double($0)) }
+        var opened = item("看過", .md, "來源", added: now.timeIntervalSince1970)
+        opened.progress = 0.1
+        items.append(opened)
+        #expect(Shelving.arrivals(items, now: now).count == 68)
+    }
+
+    @Test func filterKeepsEmptyGroup() {
+        let groups = Shelving.groups([item("未存", .md, "專欄")], shelf: .articles, sort: .added, onDeviceOnly: true)
+        #expect(groups.map(\.id) == [ItemGroup.all, "專欄"])
+        #expect(groups.last?.count == 0)
+    }
+
+    @Test func weekBoundary() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 1
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 15))!
+        #expect(Shelving.title(Shelving.parse("2026-12-12"), now: now, calendar: cal) == "12 月")
     }
 }

@@ -7,6 +7,10 @@ struct RootView: View {
     @Environment(\.palette) private var palette
     @State private var tab = RootTab.home
 
+    #if DEBUG
+    @State private var testAlert = CommandLine.arguments.contains("-testAlert")
+    #endif
+
     var body: some View {
         TabView(selection: $tab) {
             Tab("在讀", systemImage: "bookmark", value: .home) { HomeView() }
@@ -17,5 +21,8 @@ struct RootView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(palette.tapeInk)
+        #if DEBUG
+        .alert("外觀測試", isPresented: $testAlert) { Button("完成") {} }
+        #endif
     }
 }

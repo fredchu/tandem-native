@@ -5,6 +5,7 @@ import TandemKit
 struct TandemNativeApp: App {
     @State private var store = Self.makeStore()
     @State private var settings = AppSettings(defaults: Self.defaults)
+    @State private var appearance = SystemAppearance()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -19,7 +20,9 @@ struct TandemNativeApp: App {
             }
                 .environment(store)
                 .environment(settings)
-                .modifier(ShelfAppearance(settings: settings))
+                .environment(\.palette, Palette(settings.themeID(systemDark: appearance.isDark)))
+                .environment(\.colorScheme, .dark)
+                .background(AppearanceReader(appearance: appearance))
                 .environment(\.locale, Locale(identifier: "zh_TW"))
                 .task { store.start() }
         }
@@ -42,22 +45,41 @@ struct TandemNativeApp: App {
     private static var defaults: UserDefaults {
         #if DEBUG
         if CommandLine.arguments.contains("-fresh") {
-            UserDefaults.standard.removePersistentDomain(forName: "uitest")
-            return UserDefaults(suiteName: "uitest")!
+            let suite = UserDefaults(suiteName: "uitest")!
+            suite.removePersistentDomain(forName: "uitest")
+            return suite
         }
         #endif
         return .standard
     }
 }
 
-// 在外框套用深色之前讀取系統外觀，讓內文和設定仍可跟隨系統。
-private struct ShelfAppearance: ViewModifier {
-    let settings: AppSettings
-    @Environment(\.colorScheme) private var scheme
+@Observable
+final class SystemAppearance { var isDark = false }
 
-    func body(content: Content) -> some View {
-        content
-            .environment(\.palette, Palette(settings.themeID(systemDark: scheme == .dark)))
-            .environment(\.colorScheme, .dark)
+private struct AppearanceReader: UIViewRepresentable {
+    let appearance: SystemAppearance
+    func makeUIView(context: Context) -> Probe { Probe(appearance) }
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        private let appearance: SystemAppearance
+        private var token: UITraitChangeRegistration?
+        init(_ a: SystemAppearance) { appearance = a; super.init(frame: .zero); isUserInteractionEnabled = false }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let scene = window?.windowScene else { return }
+            // 只覆寫這個視窗。系統提示框繼承深色，場景仍反映系統外觀。
+            window?.overrideUserInterfaceStyle = .dark
+            read(scene)
+            if token == nil {
+                token = scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (s: UIWindowScene, _) in self?.read(s) }
+            }
+        }
+        private func read(_ scene: UIWindowScene) {
+            let dark = scene.traitCollection.userInterfaceStyle == .dark
+            if appearance.isDark != dark { appearance.isDark = dark }
+        }
     }
 }

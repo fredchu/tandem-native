@@ -139,7 +139,7 @@ struct GroupStrip: View {
     @State private var position = ScrollPosition()
     @State private var viewport = 0.0
 
-    private static let space = "strip"
+    nonisolated private static let space = "strip"
 
     var body: some View {
         let ordered = groups.compactMap { frames[$0.id] }

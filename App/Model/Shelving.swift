@@ -41,22 +41,23 @@ enum Shelving {
     static func groups(_ items: [LibraryItem], shelf: Shelf, sort: SortKey, overrides: [String: Shelf] = [:],
                        order: [String] = [], onDeviceOnly: Bool = false, now: Date = .now) -> [ItemGroup] {
         let home = home(of: items, overrides: overrides)
-        let mine = sorted(items.filter { it in
-            (shelf == .listen ? it.audioDuration != nil : home[it.source] == shelf) && (!onDeviceOnly || it.text == .complete)
-        }, by: sort)
+        let eligible = items.filter { shelf == .listen ? $0.audioDuration != nil : home[$0.source] == shelf }
+        let counts = Dictionary(grouping: eligible, by: \.source).mapValues(\.count)
+        let mine = sorted(eligible.filter { !onDeviceOnly || $0.text == .complete }, by: sort)
         let bySource = Dictionary(grouping: mine, by: \.source)
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let names = bySource.keys.sorted { a, b in
+        let names = counts.keys.sorted { a, b in
             switch (rank[a], rank[b]) {
             case let (x?, y?): x < y
             case (_?, nil): true
             case (nil, _?): false
-            default: (bySource[a]!.count, b) > (bySource[b]!.count, a)
+            default: (counts[a, default: 0], b) > (counts[b, default: 0], a)
             }
         }
         let all = ItemGroup(id: ItemGroup.all, title: "全部", count: mine.count, sections: sections(mine, by: sort, now: now))
         return [all] + names.map { n in
-            ItemGroup(id: n, title: n, count: bySource[n]!.count, sections: sections(bySource[n]!, by: sort, now: now))
+            let rows = bySource[n] ?? []
+            return ItemGroup(id: n, title: n, count: rows.count, sections: sections(rows, by: sort, now: now))
         }
     }
 
@@ -99,7 +100,7 @@ enum Shelving {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
         if days <= 0 { return "今天" }
         if days == 1 { return "昨天" }
-        if days < 7 { return "這七天" }
+        if calendar.isDate(date, equalTo: now, toGranularity: .weekOfYear) { return "這週" }
         let c = calendar.dateComponents([.year, .month], from: date)
         return c.year == calendar.component(.year, from: now) ? "\(c.month!) 月" : "\(c.year!) 年 \(c.month!) 月"
     }
@@ -117,8 +118,13 @@ enum Shelving {
         items.filter { $0.progressAt != nil && ($0.progress ?? 0) < 0.995 }.sorted { $0.progressAt! > $1.progressAt! }
     }
 
+    static func next(after id: String, in items: [LibraryItem]) -> String? {
+        guard let i = items.firstIndex(where: { $0.id == id }), i + 1 < items.count else { return nil }
+        return items[i + 1].id
+    }
+
     static func arrivals(_ items: [LibraryItem], now: Date = .now) -> [LibraryItem] {
-        items.filter { $0.progressAt == nil && now.timeIntervalSince($0.firstSeen) < 7 * 86400 }
+        items.filter { $0.progress == nil && $0.progressAt == nil && now.timeIntervalSince($0.firstSeen) < 7 * 86400 }
             .sorted { $0.firstSeen != $1.firstSeen ? $0.firstSeen > $1.firstSeen : $0.id < $1.id }
     }
 }

@@ -9,7 +9,7 @@ struct HomeView: View {
 
     var body: some View {
         let reading = Array(Shelving.unfinished(store.items).prefix(13))
-        let arrivals = Array(Shelving.arrivals(store.items).prefix(30))
+        let arrivals = Shelving.arrivals(store.items)
         NavigationStack {
             List {
                 if let top = reading.first {
@@ -19,17 +19,29 @@ struct HomeView: View {
                         .listRowSeparator(.hidden).listRowBackground(palette.tape)
                 }
                 rows("最近", Array(reading.dropFirst()))
-                rows("新進來的", arrivals)
+                ForEach(Shelving.sections(arrivals, by: .added)) { section in
+                    rows("新進來的 · " + section.title, section.items)
+                }
             }
             .listStyle(.plain)
             .tapeBackground()
             .refreshable { await store.refresh() }
             .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup() } }
             .navigationTitle("並讀")
-            .navigationSubtitle(store.status.line)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !store.status.line.isEmpty {
+                    HStack {
+                        if store.status.link == .offline { StateMark(kind: .noNetwork).accessibilityHidden(true) }
+                        Text(store.status.line).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.footnote).foregroundStyle(palette.tapeInk)
+                    .padding(.horizontal).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading).background(palette.tape)
+                }
+            }
             .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
-            .navigationDestination(for: String.self) { ReaderView(id: $0, next: nil) }
+            .navigationDestination(for: String.self) { ReaderView(id: $0, next: Shelving.next(after: $0, in: reading + arrivals)) }
         }
         .sheet(isPresented: $showsSettings) { SettingsView() }
     }
@@ -68,20 +80,43 @@ struct ResumeCard: View {
     let item: LibraryItem
     @Environment(\.palette) private var palette
 
+    @Environment(\.dynamicTypeSize) private var size
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Stripes(id: item.id).frame(height: 5)
             VStack(alignment: .leading, spacing: 8) {
                 Text(CatNo.text(item.no)).font(.numeral(15)).tracking(0.9).foregroundStyle(palette.ink3)
-                Text(item.title).font(.title2.weight(.bold)).foregroundStyle(palette.ink).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                Text([item.author, item.progressAt.map { $0.formatted(.relative(presentation: .named)) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(palette.ink2)
+                Text(item.title).font(.title2.weight(.bold)).foregroundStyle(palette.ink).lineLimit(size.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
+                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    if !item.author.isEmpty { Text(item.author) }
+                    if let chapter = item.progressChapter { Text("第 \(chapter + 1) 章") }
+                    if let date = item.progressAt { Text(date, format: .relative(presentation: .named)) }
+                }
+                .font(.subheadline).foregroundStyle(palette.ink2)
                 HStack(spacing: 12) {
                     Rectangle().fill(palette.rule).frame(height: 4)
                         .overlay(alignment: .leading) { Rectangle().fill(palette.ink).scaleEffect(x: item.progress ?? 0, anchor: .leading) }
                     Text("\(Int(((item.progress ?? 0) * 100).rounded()))%").font(.numeral(17, relativeTo: .headline)).foregroundStyle(palette.ink)
                 }
                 .padding(.top, 4)
+                layout {
+                    let state: StateMarkKind = switch item.text {
+                    case .complete: .saved
+                    case .partial, .queued: .saving
+                    case .failed: .error
+                    case .none: .idle
+                    }
+                    HStack {
+                        StateMark(kind: state).accessibilityHidden(true)
+                        Text(state.label)
+                    }.font(.footnote).foregroundStyle(palette.ink2)
+                    if !size.isAccessibilitySize { Spacer(minLength: 0) }
+                    Label("繼續讀", systemImage: "book")
+                        .font(.headline).foregroundStyle(palette.ink)
+                        .frame(minHeight: 44).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(16)
         }
@@ -97,11 +132,13 @@ struct BookGrid: View {
     @Environment(\.palette) private var palette
     @Environment(AppSettings.self) private var settings
     @State private var position = ScrollPosition(idType: String.self)
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric private var cell = 100.0
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(cell, 160)), spacing: 14, alignment: .top)], spacing: 20) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : min(cell, 160)), spacing: 14, alignment: .top)], spacing: 20) {
                 ForEach(group.sections.flatMap(\.items)) { item in
                     NavigationLink(value: item.id) { BookCell(item: item) }.buttonStyle(.plain).contextMenu { ItemMenu(item: item) }
                 }
@@ -109,6 +146,7 @@ struct BookGrid: View {
             .scrollTargetLayout()
             .padding(.horizontal, 16)
         }
+        .refreshable { await store.refresh() }
         .scrollPosition($position, anchor: .top)
         .contentMargins(.top, insets.top + 4, for: .scrollContent)
         .contentMargins(.bottom, insets.bottom, for: .scrollContent)
@@ -177,11 +215,11 @@ struct SearchView: View {
             .overlay {
                 if query.allSatisfy(\.isWhitespace) {
                     ContentUnavailableView("找書名、作者、來源", systemImage: "magnifyingglass", description: Text("可以打好幾個詞，用空格分開。沒網路也能找。"))
-                } else if hits.isEmpty { ContentUnavailableView.search(text: query) }
+                } else if hits.isEmpty { ContentUnavailableView("找不到符合的項目", systemImage: "magnifyingglass", description: Text("試試少打幾個字，或換個關鍵字。")) }
             }
             .navigationTitle("搜尋")
             .toolbarTitleDisplayMode(.inlineLarge)
-            .navigationDestination(for: String.self) { ReaderView(id: $0, next: nil) }
+            .navigationDestination(for: String.self) { ReaderView(id: $0, next: Shelving.next(after: $0, in: hits)) }
         }
         .searchable(text: $query, prompt: "書名、作者、來源")
     }
@@ -229,8 +267,8 @@ struct ArrangeView: View {
 }
 
 extension View {
-    // sheet 跟著內文卡的深淺，強調色用墨色
-    func sheetStyle(_ p: Palette) -> some View { tint(p.ink).preferredColorScheme(p.id.isDark ? .dark : .light) }
+    // 書櫃的設定與整理屬於外框，深底搭配磁帶字色。
+    func sheetStyle(_ p: Palette) -> some View { tint(p.tapeInk).preferredColorScheme(.dark) }
 }
 
 struct SettingsView: View {
