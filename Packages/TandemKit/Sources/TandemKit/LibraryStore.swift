@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import Synchronization
+import WebKit
 
 @MainActor @Observable
 public final class LibraryStore {
@@ -47,6 +48,7 @@ public final class LibraryStore {
   @ObservationIgnored private var picturing = [String: [CheckedContinuation<Void, Never>]]()  // 正在抓圖的，與排隊等它的
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
+  @ObservationIgnored var loadPage: (@MainActor (WKWebView, LocalReader) -> Void)?
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var pause: ((String) async -> Void)?  // 測試用：背景工作 check、load、save 動手前先停一下
