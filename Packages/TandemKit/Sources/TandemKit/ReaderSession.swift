@@ -379,9 +379,9 @@ extension LibraryStore {
     }
   }
 
-  // 打開時問伺服器有沒有更新的位置，背景進行。
+  // 打開時問伺服器有沒有更新的位置，背景進行。先前斷過線也照問；問不到就算了，不重試。
   func checkRemote(_ id: String) async {
-    guard status.link != .offline, let p = try? await remote("/api/progress/" + id),
+    guard let p = try? await remote("/api/progress/" + id),
       let row = records[id]
     else { return }
     guard let here = row.local else {

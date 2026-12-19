@@ -328,6 +328,52 @@ import Testing
     #expect(await s.backgroundUpdate() == false)
   }
 
+  // 打開書時一律問另一台的進度。先讀過、存好，再讓連線狀況變成離線。
+  func savedThenCut() async -> LibraryStore {
+    let s = r.store()
+    s.env?.allowsWrites = true
+    await sync(s)
+    s.update("a") { $0.local = Position(ch: 0, off: 5, frac: 0.1, all: 0.1, at: 100) }
+    await server.set(down: ["/api/"])
+    await s.refresh()
+    #expect(s.status.link == .offline)
+    _ = await server.take()
+    return s
+  }
+  @Test func openingAsksEvenAfterOneCut() async throws {
+    let s = await savedThenCut()
+    await server.set(
+      down: [], progress: ["/api/progress/a": #"{"ch":0,"frac":0.8,"all":0.8,"at":200}"#])
+    let session = try await s.openReader("a")
+    await r.wait { session.conflict != nil }
+    #expect(session.conflict?.overall == 0.8)
+    #expect(s.records["a"]?.local?.all == 0.1)
+    await session.close()
+  }
+  @Test func openingDoesNotWaitForTheAnswer() async throws {
+    let s = await savedThenCut()
+    await server.set(
+      down: [], progress: ["/api/progress/a": #"{"ch":0,"frac":0.8,"all":0.8,"at":200}"#])
+    await server.hold("/api/progress/a")
+    let session = try await s.openReader("a")  // 伺服器還沒回話就要拿得到
+    await r.wait { await server.isHolding }
+    #expect(await server.isHolding)
+    #expect(session.conflict == nil && session.failure == nil && session.overall == 0.1)
+    await server.release()
+    await r.wait { session.conflict != nil }
+    #expect(session.conflict?.overall == 0.8)
+    await session.close()
+  }
+  @Test func openingOfflineStaysQuiet() async throws {
+    let s = await savedThenCut()
+    let before = s.records["a"]
+    let session = try await s.openReader("a")
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await server.take().filter { $0.contains("/progress/") } == ["/api/progress/a"])
+    #expect(session.failure == nil && session.conflict == nil && s.status.link == .offline)
+    #expect(s.records["a"]?.local == before?.local && s.records["a"]?.sendRetry == nil)
+    await session.close()
+  }
   @Test func picturesUseWifiOrWiredOnly() {
     func allowed(_ types: NWInterface.InterfaceType...) -> Bool {
       LibraryStore.allowsPictures { types.contains($0) }
