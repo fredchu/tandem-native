@@ -6,7 +6,7 @@
 	<key>TandemAllowsWrites</key><string>$(TANDEM_ALLOWS_WRITES)</string>
 	<key>UIAppFonts</key>
 	<array><string>BarlowCondensed-500.ttf</string><string>BarlowCondensed-700.ttf</string></array>
-	<key>UIBackgroundModes</key><array><string>fetch</string></array>
+	<key>UIBackgroundModes</key><array><string>fetch</string><string>audio</string></array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>tandem.refresh</string></array>
 	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Tape</string></dict>
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

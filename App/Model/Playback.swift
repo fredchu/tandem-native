@@ -2,28 +2,20 @@ import Foundation
 import Observation
 import TandemKit
 
-// 聲音畫面看的狀態。第一階段只有示範資料會打開它；第二階段換成資料層的播放控制器
+// 聲音畫面看的狀態。真正在播的是資料層的 PlaybackController，這裡只多管畫面自己的事：
+// 拉時間的預覽、回到剛才的位置、看全文要開哪一篇
 @MainActor @Observable
 final class Playback {
-    enum Phase { case idle, playing, paused }
-    struct Cue: Identifiable, Equatable { let id: Int, start: Double, end: Double, text: String }
-    struct Chapter: Identifiable, Equatable { let id: Int, title: String, start: Double }
-    enum Sleep: Equatable { case at(Date), chapterEnd }
+    typealias Cue = PlaybackController.Cue
+    typealias Chapter = PlaybackController.Chapter
+    typealias Phase = PlaybackController.Phase
+    typealias Sleep = PlaybackController.Sleep
     enum Origin: String, Identifiable { case mini, reader; var id: Self { self } }
 
-    static let rates = [0.75, 1, 1.25, 1.5, 1.75, 2]
-    static let sleepMinutes = [15, 30, 45, 60]
+    static let rates = PlaybackController.rates
+    static let sleepMinutes = PlaybackController.sleepMinutes
 
-    let enabled: Bool // 沒有聲音引擎時，畫面上不放任何播放鍵
-    private(set) var itemID: String?
-    private(set) var phase = Phase.idle
-    private(set) var elapsed = 0.0
-    private(set) var duration = 0.0
-    private(set) var chapters: [Chapter] = []
-    private(set) var cues: [Cue] = []
-    private(set) var downloads: [String: Double] = [:]
-    var rate = 1.0
-    var sleep: Sleep?
+    private let engine: PlaybackController
 
     // 畫面：看全文要開哪一篇、目前開著哪一篇。「正在聽」開著沒有不放這裡，原因見 RootView
     var fullText: String?
@@ -34,62 +26,79 @@ final class Playback {
     private(set) var returnPoint: Double?
     private var from = 0.0
 
-    @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private let load: (LibraryItem) -> (cues: [Cue], chapters: [Chapter])
+    #if DEBUG
+    var staged: Phase? // 測試外觀用，按播放就清掉
+    var stagedConflict: RemotePosition?
+    #endif
 
-    init(enabled: Bool = false, load: @escaping (LibraryItem) -> (cues: [Cue], chapters: [Chapter]) = { _ in ([], []) }) {
-        self.enabled = enabled
-        self.load = load
+    init(_ engine: PlaybackController) { self.engine = engine }
+
+    var itemID: String? { engine.itemID }
+    var phase: Phase {
+        #if DEBUG
+        if let staged { return staged }
+        #endif
+        return engine.phase
     }
-
-    var isPlaying: Bool { phase == .playing }
+    var conflict: RemotePosition? {
+        #if DEBUG
+        if let stagedConflict { return stagedConflict }
+        #endif
+        return engine.conflict
+    }
+    var isPlaying: Bool { phase == .playing || phase == .preparing }
+    var problem: ReaderError? { if case let .failed(e) = phase { e } else { nil } }
+    var elapsed: Double { engine.elapsed }
+    var duration: Double { engine.duration }
+    var chapters: [Chapter] { engine.chapters }
+    var cues: [Cue] { // 拉到別章時，預覽那一章的句子
+        guard let scrub, let c = chapter(at: scrub)?.id, c != engine.chapterIndex else { return engine.cues }
+        return engine.cues(in: c)
+    }
+    var rate: Double { get { engine.rate } set { engine.rate = newValue } }
+    var sleep: Sleep? { get { engine.sleep } set { engine.sleep = newValue } }
     var shown: Double { scrub ?? elapsed }
     var fraction: Double { duration > 0 ? shown / duration : 0 }
-    func isCurrent(_ id: String) -> Bool { itemID == id }
 
-    func cue(at t: Double) -> Cue? { cues.last { $0.start <= t } ?? cues.first }
-    func chapter(at t: Double) -> Chapter? { chapters.last { $0.start <= t } ?? chapters.first }
+    func isCurrent(_ id: String) -> Bool { engine.isCurrent(id) }
+    func cue(at t: Double) -> Cue? { engine.cue(at: t) }
+    func chapter(at t: Double) -> Chapter? { engine.chapter(at: t) }
 
     func play(_ item: LibraryItem) {
-        if itemID != item.id {
-            itemID = item.id
-            duration = item.audioDuration ?? 0
-            elapsed = duration * (item.progress ?? 0)
-            (cues, chapters) = load(item)
-            scrub = nil; returnPoint = nil; sleep = nil
-        }
-        phase = .playing
-        run()
+        if !isCurrent(item.id) { scrub = nil; returnPoint = nil }
+        unstage()
+        engine.play(item.id)
     }
     func toggle() {
-        guard itemID != nil else { return }
-        phase = isPlaying ? .paused : .playing
-        run()
+        unstage()
+        engine.toggle()
     }
-    func stop() {
-        ticker?.cancel()
-        itemID = nil; phase = .idle; sleep = nil
+    func stop() { scrub = nil; returnPoint = nil; engine.stop() }
+    func seek(_ t: Double) { returnPoint = nil; engine.seek(t) }
+    func skip(_ d: Double) { returnPoint = nil; engine.skip(d) }
+    func step(chapter d: Int) { returnPoint = nil; engine.step(chapter: d) }
+    func resolve(_ choice: ConflictChoice) {
+        #if DEBUG
+        stagedConflict = nil
+        #endif
+        engine.resolve(choice)
     }
-    func seek(_ t: Double) { elapsed = min(max(t, 0), duration); returnPoint = nil }
-    func skip(_ d: Double) { seek(elapsed + d) }
-    func step(chapter d: Int) {
-        guard let now = chapter(at: elapsed), let next = chapters.first(where: { $0.id == now.id + d }) else { return }
-        seek(next.start)
+    private func unstage() {
+        #if DEBUG
+        staged = nil
+        #endif
     }
 
     func beginScrub() { from = elapsed; scrub = elapsed; returnPoint = nil }
     func moveScrub(_ t: Double) { if scrub != nil { scrub = t } else { seek(t) } } // 旁白調整時沒有「開始拖」
     func endScrub() {
         guard let t = scrub else { return }
+        engine.seek(t)
         scrub = nil
-        elapsed = min(max(t, 0), duration)
         returnPoint = abs(t - from) > 1 ? from : nil
     }
     func goBack() { if let p = returnPoint { seek(p) } }
     func forgetReturn() { returnPoint = nil }
-
-    func cancelDownload(_ id: String) { downloads[id] = nil }
-    func startDownload(_ id: String) { if downloads[id] == nil { downloads[id] = 0.4 } }
 
     var sleepWords: String? { sleepWords(at: .now) }
     func sleepWords(at now: Date) -> String? {
@@ -100,30 +109,18 @@ final class Playback {
         }
     }
 
-    // 假的時間前進，每秒四次，不出聲
-    private func run() {
-        ticker?.cancel()
-        guard isPlaying else { return }
-        ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self, !Task.isCancelled else { return }
-                tick(0.25)
+    static func words(_ e: ReaderError, _ link: SyncStatus.Link) -> String {
+        switch e {
+        case .missing: "這一篇沒有聲音"
+        case .unreadable: "音檔壞了，放不出來"
+        case .notOnDevice:
+            switch link {
+            case .offline: "沒有網路，聲音也沒存在手機裡"
+            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale"
+            default: "現在抓不到聲音"
             }
         }
     }
-    func tick(_ s: Double, now: Date = .now) {
-        let before = chapter(at: elapsed)?.id
-        elapsed = min(elapsed + s * rate, duration)
-        let over = switch sleep {
-        case .at(let d): now >= d
-        case .chapterEnd: chapter(at: elapsed)?.id != before
-        case nil: false
-        }
-        if over { sleep = nil }
-        if over || elapsed >= duration { phase = .paused; ticker?.cancel() }
-    }
-
     static func clock(_ s: Double) -> String {
         let t = max(0, Int(s))
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)

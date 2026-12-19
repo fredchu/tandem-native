@@ -45,12 +45,11 @@ extension SyncStatus {
             let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
             if done * 10 < auto.count * 9 { return "正在把書櫃搬進手機 \(done)／\(auto.count)" }
         }
-        return trouble(items)
+        return trouble
     }
 
     // 清單分頁只講連不上，放在標題的副標，出現或消失都不會推動清單
-    func trouble(_ items: [LibraryItem]) -> String {
-        if items.isEmpty { return "" }
+    var trouble: String {
         let when = lastSuccess.map { $0.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) }
         return switch link {
         case .offline: when.map { "沒網路，顯示 \($0) 的書櫃" } ?? "沒網路"

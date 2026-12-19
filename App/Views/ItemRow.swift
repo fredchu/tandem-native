@@ -32,7 +32,15 @@ struct ItemRow: View {
         .accessibilityLabel(spoken)
     }
 
-    private var mark: StateMarkKind? { playback.isCurrent(item.id) ? (playback.isPlaying ? .playing : .paused) : item.mark }
+    private var mark: StateMarkKind? {
+        guard playback.isCurrent(item.id) else { return item.mark }
+        return switch playback.phase {
+        case .playing: .playing
+        case .preparing: .preparing
+        case .failed: .error
+        default: .paused
+        }
+    }
 
     private var metadata: [String] {
         var p: [String] = []
@@ -134,9 +142,8 @@ struct ItemMenu: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Playback.self) private var playback
     var body: some View {
-        if playback.enabled, item.audioDuration != nil {
+        if item.audioDuration != nil {
             Button("播放", systemImage: "play") { playback.play(item) }
-            Button("移除音檔", systemImage: "trash", role: .destructive) { playback.cancelDownload(item.id) }
             Divider()
         }
         Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }

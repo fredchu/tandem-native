@@ -36,7 +36,7 @@ struct ShelfView: View {
                 .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
                 .tapeTitle(title)
-                .navigationSubtitle(store.status.trouble(store.items))
+                .navigationSubtitle(store.items.isEmpty ? "" : store.status.trouble)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("排序與篩選", systemImage: "line.3.horizontal.decrease") {

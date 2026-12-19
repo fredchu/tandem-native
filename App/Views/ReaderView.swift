@@ -84,7 +84,6 @@ private struct ReaderPage: View {
     private var note: String {
         var out: [String] = []
         if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在手機裡") }
-        if !playback.enabled, item?.audioDuration != nil { out.append("聲音下一版加入") }
         return out.joined(separator: " · ")
     }
 
@@ -175,7 +174,7 @@ private struct ReaderPage: View {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
                 Button("顯示", systemImage: "textformat.size") { panel = .display }
             }
-            if playback.enabled, let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
+            if let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
                 sound(item)
             } else {
                 pages(session)
@@ -205,7 +204,8 @@ private struct ReaderPage: View {
             openPlayer(.reader)
         } label: {
             HStack(spacing: 6) {
-                Reel(fill: mine ? playback.fraction : item.progress ?? 0, size: 24)
+                if mine, playback.problem != nil { StateMark(kind: .error).accessibilityHidden(true) }
+                else { Reel(fill: mine ? playback.fraction : item.progress ?? 0, size: 24) }
                 Text(Playback.clock(mine ? playback.elapsed : item.audioDuration ?? 0)).font(.numeral(16)).foregroundStyle(.white)
             }.padding(.horizontal, 4)
         }
