@@ -147,17 +147,19 @@ nonisolated final class StatesTests: XCTestCase {
     @MainActor func testUnreadableItemsInSettings() {
         launch(nil, ["-demo", "-unreadable"])
         app.buttons["設定"].tap()
-        let row = app.staticTexts["看不懂的"]
-        for _ in 0..<4 where !text("原本存好的都還在").isHittable { app.collectionViews.firstMatch.swipeUp() }
+        // 一行的名稱與數字，系統有時合成一個元件，所以只看有沒有包含這幾個字、在不在畫面裡
+        func find(_ part: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", part, part)).firstMatch }
+        func seen(_ part: String) -> Bool { let e = find(part); return e.exists && app.windows.firstMatch.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) }
+        for _ in 0..<6 where !seen("原本存好的都還在") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
         shot("stateUnreadable")
-        XCTAssertTrue(row.isHittable)
-        XCTAssertTrue(app.staticTexts["3 項"].exists)
-        XCTAssertTrue(text("原本存好的都還在").isHittable)
+        XCTAssertTrue(find("看不懂的").exists, app.debugDescription)
+        XCTAssertTrue(find("3 項").exists, app.debugDescription)
+        XCTAssertTrue(seen("原本存好的都還在"), app.debugDescription)
         app.terminate()
         launch(nil, ["-demo"])
         app.buttons["設定"].tap()
-        for _ in 0..<4 where !app.staticTexts["版本"].isHittable { app.collectionViews.firstMatch.swipeUp() }
-        XCTAssertTrue(app.staticTexts["版本"].isHittable)
-        XCTAssertFalse(row.exists)
+        for _ in 0..<6 where !seen("版本") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
+        XCTAssertTrue(seen("版本"), app.debugDescription)
+        XCTAssertFalse(find("看不懂的").exists)
     }
 }
