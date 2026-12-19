@@ -1,3 +1,4 @@
+import BackgroundTasks
 import SwiftUI
 import TandemKit
 
@@ -28,7 +29,20 @@ struct TandemNativeApp: App {
         }
         .onChange(of: phase) { _, new in
             if new == .active { Task { await store.refresh() } } else { settings.persistAnchors() }
+            if new == .background { Self.askForWakeUp() }
         }
+        .backgroundTask(.appRefresh(Self.wakeUp)) {
+            await Self.askForWakeUp() // 系統一次只排一回，醒來就先排下一回
+            _ = await store.backgroundUpdate()
+        }
+    }
+
+    // 請系統之後找時間喚醒更新；什麼時候醒由系統決定，最快一小時後
+    nonisolated private static let wakeUp = "tandem.refresh"
+    private static func askForWakeUp() {
+        let request = BGAppRefreshTaskRequest(identifier: wakeUp)
+        request.earliestBeginDate = .now + 3600
+        try? BGTaskScheduler.shared.submit(request)
     }
 
     private static func makeStore() -> LibraryStore {

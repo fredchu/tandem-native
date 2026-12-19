@@ -89,21 +89,29 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(status.waitLabel("第 4／4 章"), "重開要回到原處：\(status.label)")
     }
 
+    // 只驗放大畫面。內文點圖傳出本機檔由資料層的測試負責
     @MainActor func testImageOpensFullScreen() async throws {
-        try await launch()
-        // 這篇不在預設示範資料裡，要自己放一篇有本機圖片的文章
-        let (data, _) = try await URLSession.shared.data(from: URL(string: Self.server + "/api/library")!)
-        try XCTSkipUnless(String(decoding: data, as: UTF8.self).contains("有圖的一篇"), "示範書庫沒有本機圖片")
-        open("有圖的一篇")
-        sleep(3) // 等圖片存好
-        let image = app.webViews.images.firstMatch
-        for _ in 0 ..< 6 where !(image.exists && image.isHittable) { app.webViews.firstMatch.swipeUp(velocity: .slow) }
-        XCTAssertTrue(image.exists)
-        image.tap()
-        XCTAssertTrue(app.buttons["關閉"].waitForExistence(timeout: 3))
+        try await launch(["-readerImage"])
+        open("清晨散步 29")
+        app.webViews.firstMatch.tap()
+        let image = app.images["圖片"]
+        XCTAssertTrue(image.waitForExistence(timeout: 3))
         shot("readerImage")
+        image.doubleTap()
+        sleep(1)
+        shot("readerImageZoomed")
         app.buttons["關閉"].tap()
         XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 3), "關掉圖片要回到同一篇")
+    }
+
+    @MainActor func testLandscape() async throws {
+        try await launch()
+        open("港邊的一日")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        sleep(2)
+        shot("readerLandscape")
+        XCTAssertTrue(app.buttons["目錄"].isHittable)
     }
 
     @MainActor func testOtherKindsOpen() async throws {

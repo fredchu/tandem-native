@@ -113,6 +113,10 @@ private struct ReaderPage: View {
             let s = try await store.openReader(id)
             guard !Task.isCancelled else { return await s.close() }
             s.onTap = { tap in
+                #if DEBUG
+                // 模擬器走有線網路時不會存圖，用假圖看放大畫面
+                if CommandLine.arguments.contains("-readerImage"), let url = ZoomedImage.sample() { image = ZoomedImage(url: url); return }
+                #endif
                 switch tap {
                 case .blank: setBars(!bars)
                 case let .image(url): image = ZoomedImage(url: url)
@@ -369,6 +373,21 @@ struct ThemePickers: View {
 }
 
 struct ZoomedImage: Identifiable { let url: URL; var id: URL { url } }
+
+#if DEBUG
+private extension ZoomedImage {
+    static func sample() -> URL? {
+        let size = CGSize(width: 900, height: 600)
+        let data = UIGraphicsImageRenderer(size: size).pngData { c in
+            for (i, color) in [UIColor.systemOrange, .systemYellow, .systemBlue].enumerated() {
+                color.setFill(); c.fill(CGRect(x: CGFloat(i) * 300, y: 0, width: 300, height: size.height))
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: "sample.png")
+        return (try? data.write(to: url)) == nil ? nil : url
+    }
+}
+#endif
 
 private struct ZoomView: View {
     let url: URL
