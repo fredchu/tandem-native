@@ -98,6 +98,7 @@ nonisolated final class PlayerTests: XCTestCase {
         for n in 1 ... 5 { openAndClose("連續第 \(n) 次") }
     }
 
+    @MainActor private var marked: XCUIElement { app.scrollViews.firstMatch.buttons.matching(NSPredicate(format: "selected == true")).firstMatch }
     @MainActor func testNowPlayingLooks() {
         for (options, name) in [([], "nowPlaying"), (["-nocues"], "nowPlayingNoCues"), (["-scrubbing"], "nowPlayingScrub"), (["-sleeping"], "nowPlayingSleep")] {
             launch(["-nowPlaying", "-paused"] + options)
@@ -108,6 +109,7 @@ nonisolated final class PlayerTests: XCTestCase {
             for b in ["速度", "睡眠定時", "章節", "player.skip-15", "player.skip30"] { XCTAssertTrue(app.buttons[b].isHittable, "\(name) \(b)") }
             XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == '輸出裝置'")).firstMatch.exists, name)
             XCTAssertLessThanOrEqual(app.buttons["章節"].frame.maxY, app.frame.maxY)
+            if name != "nowPlayingNoCues" { XCTAssertTrue(marked.exists, "\(name) 要看得出停在哪一句") }
         }
     }
 
@@ -247,10 +249,11 @@ nonisolated final class PlayerTests: XCTestCase {
             sleep(1)
             shot("sound-" + state)
             XCTAssertTrue(playKey.isHittable, state)
+            XCTAssertTrue(marked.exists, "\(state) 要看得出停在哪一句")
         }
         launch(["-phase", "failed"])
         XCTAssertTrue(app.buttons["mini.open"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["mini.open"].label.contains("沒有網路"))
+        XCTAssertTrue(app.buttons["mini.open"].label.contains("沒網路，聲音沒存"))
         shot("sound-failedMini")
     }
 
@@ -330,7 +333,10 @@ nonisolated final class PlayerTests: XCTestCase {
         pick("存到手機")
         let ring = app.buttons["row.download"].firstMatch
         XCTAssertTrue(ring.waitForExistence(timeout: 10))
-        sleep(4)
+        sleep(2)
+        if ring.frame.maxY > app.tabBars.firstMatch.frame.minY { row.swipeUp() } // 字最大時那一列在分頁列底下
+        sleep(1)
+        XCTAssertLessThan(ring.frame.maxY, app.tabBars.firstMatch.frame.minY)
         shot("rowDownload")
         ring.tap()
         XCTAssertTrue(ring.waitForNonExistence(timeout: 3), "按一下要取消")

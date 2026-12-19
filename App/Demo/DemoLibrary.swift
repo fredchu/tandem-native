@@ -25,7 +25,7 @@ enum DemoLibrary {
                 let day = now.addingTimeInterval(-age * 86400)
                 let id = String(format: "%08x%08x", n &* 2_654_435_761 & 0xFFFF_FFFF, n)
                 let title = name == "書庫" || name == "對照版" ? books[k % books.count] + (k < books.count ? "" : "（卷 \(k / books.count + 1)）") : "\(heads[(k + s) % heads.count])"
-                var i = LibraryItem(id: id, no: n, kind: kind, title: title, author: name == "書庫" ? "佚名" : name, source: name, added: day)
+                var i = LibraryItem(id: id, no: n, kind: kind, title: title, author: name == "書庫" ? "佚名" : "", source: name, added: day)
                 if n == 1 {
                     i.title = "庫存循環走到哪裡了？從三個數字談起，再回頭看去年此時我們忽略的訊號，以及那些在報表裡看不見、卻影響每一筆訂單的變化"
                 }

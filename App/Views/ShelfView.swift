@@ -256,13 +256,14 @@ struct GroupStrip: View {
             .mask { HStack(spacing: 0) { Rectangle(); LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .leading, endPoint: .trailing).frame(width: 18) } }
             Button("整理", systemImage: "slider.horizontal.3", action: arrange)
                 .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1) // 再大會跟左邊的字黏在一起，省下的寬度留給組名
                 .frame(minWidth: 44, minHeight: 44).contentShape(.capsule).buttonStyle(.plain).padding(.trailing, 4)
                 .onGeometryChange(for: Double.self) { $0.size.width } action: { button = $0 }
         }
         .clipShape(.capsule)
         .glassEffect(.regular.tint(palette.tape.opacity(0.55)), in: .capsule)
         .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { whole = $0 }
         .onChange(of: pill) { _, p in

@@ -31,7 +31,7 @@ struct AsksSoundConflict: ViewModifier {
             Button("跳過去") { playback.resolve(.there) }
             Button("留在這裡", role: .cancel) { playback.resolve(.here) }
         } message: { c in
-            Text("\(c.at.formatted(.relative(presentation: .named)))到\(c.chapterTitle.isEmpty || playback.chapters.count < 2 ? "" : "「\(c.chapterTitle)」，")全部的 \(Int((c.overall * 100).rounded()))%。要跳過去嗎？")
+            Text(c.words(chapters: playback.chapters.count) + "要跳過去嗎？")
         }
     }
 }
@@ -41,22 +41,22 @@ private struct MiniPlayer: View {
     @Environment(Playback.self) private var playback
     @Environment(LibraryStore.self) private var store
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.palette) private var palette
     @Environment(\.openPlayer) private var openPlayer
 
     var body: some View {
         if let item = store.items.first(where: { $0.id == playback.itemID }) {
-            let trouble = playback.problem.map { Playback.words($0, store.status.link) }
             HStack(spacing: 12) {
                 Button { openPlayer(.mini) } label: {
                     HStack(spacing: 10) {
-                        if trouble == nil { Reel(fill: playback.fraction, size: 28) } else { StateMark(kind: .error).frame(width: 28) }
-                        Text(trouble ?? item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if playback.problem == nil { Reel(fill: playback.fraction, size: 28) } else { StateMark(kind: .error).frame(width: 28) }
+                        Text(playback.problem.map { Playback.brief($0, store.status.link) } ?? item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(["正在聽", item.title, trouble].compactMap(\.self).joined(separator: "，")).accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
+                .accessibilityLabel(["正在聽", item.title, playback.problem.map { Playback.brief($0, store.status.link) }].compactMap(\.self).joined(separator: "，")).accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
                 PlayPause().font(.title3)
                 if placement != .inline {
                     Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3)
@@ -66,6 +66,8 @@ private struct MiniPlayer: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.tape) // 底下捲過白色書卡時玻璃會變淺，白字要墊深才讀得到
             .dynamicTypeSize(...DynamicTypeSize.accessibility1) // 系統給的高度固定，再大會切掉
             .contextMenu {
                 Button("看全文", systemImage: "doc.text") { playback.fullText = item.id }
@@ -214,12 +216,13 @@ private struct Sentences: View {
     @Environment(Playback.self) private var playback
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var calm
+    @Environment(\.dynamicTypeSize) private var size
     @State private var follows = true
     @State private var height = 0.0
 
     var body: some View {
         let cues = playback.cues, current = playback.cue(at: playback.shown)?.id
-        // 章頭還沒開始唸時，正在唸的那句不在這一章裡，先停在第一句
+        // 章頭還沒開始唸時，正在唸的那句不在這一章裡，先標第一句，不然看不出停在哪裡
         let now = cues.contains { $0.id == current } ? current : cues.first?.id
         ScrollViewReader { proxy in
             ScrollView {
@@ -228,15 +231,15 @@ private struct Sentences: View {
                         Button { playback.seek(cue.start); follows = true } label: {
                             Text(cue.text)
                                 .font(.title2.weight(.bold))
-                                .foregroundStyle(cue.id == current ? .white : palette.tapeDim.opacity(0.55))
+                                .foregroundStyle(cue.id == now ? .white : palette.tapeDim.opacity(0.9))
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.leading, 14)
-                                .overlay(alignment: .leading) { if cue.id == current { Rectangle().fill(Palette.red).frame(width: 5) } }
+                                .overlay(alignment: .leading) { if cue.id == now { Rectangle().fill(Palette.red).frame(width: 5) } }
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("從這句開始")
-                        .accessibilityAddTraits(cue.id == current ? .isSelected : [])
+                        .accessibilityAddTraits(cue.id == now ? .isSelected : [])
                         .id(cue.id)
                     }
                 }
@@ -251,10 +254,11 @@ private struct Sentences: View {
             .onChange(of: follows) { _, on in if on { move(proxy, now) } }
             .onAppear { proxy.scrollTo(now, anchor: .center) }
         }
-        .mask { LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12), .init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+        .mask { LinearGradient(stops: [.init(color: .clear, location: 0.05), .init(color: .black, location: 0.22), .init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
         .overlay(alignment: .bottom) {
             if !follows {
-                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { follows = true }
+                Button(size.isAccessibilitySize ? "回去" : "回到正在唸的地方", systemImage: "arrow.uturn.backward") { follows = true }
+                    .accessibilityLabel("回到正在唸的地方")
                     .font(.subheadline.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 8)
             }
         }
@@ -400,6 +404,7 @@ private struct ChapterList: View {
             .navigationTitle("章節").toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
         }
+        .tint(palette.tapeInk)
         .presentationDetents([.medium, .large])
     }
 }

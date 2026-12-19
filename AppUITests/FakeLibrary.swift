@@ -14,6 +14,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var down = false
     private var wait = 0.0
     private var code: Int?
+    var brokenSound = false // 書帶聲音，但音檔抓不到
     static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
     private var counts: [Int]
 
@@ -27,7 +28,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
                 let text = String(decoding: data ?? Data(), as: UTF8.self), words = text.split(separator: " ", maxSplits: 2).map(String.init)
                 let path = words.count > 1 ? words[1] : ""
                 if words.first == "PUT", !self.down { self.written += 1 }
-                let gone = self.down || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
+                let gone = self.down || path.hasPrefix("/api/audio/") || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
                 let body = self.reply(path)
                 let head = "HTTP/1.1 \(self.code.map { "\($0) Refused" } ?? (gone ? "503 Service Unavailable" : "200 OK"))\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 self.queue.asyncAfter(deadline: .now() + (path.hasPrefix("/api/library") ? self.wait : 0)) {
@@ -53,7 +54,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         let p = path.split(separator: "/").map(String.init)
         let out: Any = switch p.dropFirst().first {
         case "library": ["items": items()]
-        case "item" where p.last == Self.book: ["id": Self.book, "kind": "epub", "title": "霧中的書", "lang": "zh", "chapters": (1 ... 3).map { ["title": "第 \($0) 段路", "chars": 600] }]
+        case "item" where p.last == Self.book: (["id": Self.book, "kind": "epub", "title": "霧中的書", "lang": "zh", "chapters": (1 ... 3).map { ["title": "第 \($0) 段路", "chars": 600] as [String: Any] }] as [String: Any]).merging(brokenSound ? ["audio": sound] : [:]) { $1 }
         case "doc": ["html": String(repeating: "<p>霧裡只看得見前面三步。</p>", count: 40), "styles": [String](), "inline": "", "bodyClass": ""]
         case "progress": p.last == "history" ? [Any]() : progress ?? NSNull()
         case "item": ["id": p.last!, "kind": "md", "lang": "zh", "chapters": [["title": "章", "chars": 100]]]
@@ -63,8 +64,9 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         }
         return try! JSONSerialization.data(withJSONObject: out, options: .fragmentsAllowed)
     }
+    private var sound: [String: Any] { ["id": "a0000000000000aa", "title": "霧中的書", "duration": 180, "cues": 0, "lang": "zh", "url": "/api/audio/a0000000000000aa.m4a?v=1", "vtt": "/api/vtt/a0000000000000aa", "cueMap": [Any](), "alignRate": 1] }
     private func items() -> [[String: Any]] {
-        [["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"]]
+        [(["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"] as [String: Any]).merging(brokenSound ? ["audio": sound] : [:]) { $1 }]
             + (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
     }
     private func item(_ s: Int, _ k: Int, new: Bool) -> [String: Any] {

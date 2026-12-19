@@ -11,10 +11,11 @@ enum CatNo {
 
 struct Stripes: View {
     let id: String
+    @Environment(\.palette) private var palette
 
+    static func base(_ palette: Palette) -> [Color] { [Palette.red, Palette.yellow, palette.blue] }
     private var colors: [Color] {
-        let base = [Palette.red, Palette.yellow, Palette.tapeBlue]
-        let t = CatNo.turn(id)
+        let base = Self.base(palette), t = CatNo.turn(id)
         return (0 ..< 3).map { base[($0 + t) % 3] }
     }
 
