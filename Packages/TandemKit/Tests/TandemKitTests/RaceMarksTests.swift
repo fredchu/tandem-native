@@ -4,7 +4,7 @@ import Testing
 @testable import TandemKit
 
 // 兩件事撞在一起：跳轉沒成功、同一批圖抓兩次、舊的更新還沒結束網路就回來了。
-@MainActor @Suite struct RaceTests {
+@MainActor @Suite struct RaceMarksTests {
   let server = Server()
   let f = Fixture()
   let fake = FakePlayer()
