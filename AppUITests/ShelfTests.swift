@@ -13,7 +13,9 @@ nonisolated final class ShelfTests: XCTestCase {
         launch()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '繼續讀'")).firstMatch.waitForExistence(timeout: 5))
         app.buttons["設定"].tap()
-        XCTAssertTrue(app.staticTexts["文章存好了"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 3))
+        for _ in 0 ..< 5 where !app.staticTexts["文章存好了"].exists { app.collectionViews.firstMatch.swipeUp() } // 最大字級要往下找
+        XCTAssertTrue(app.staticTexts["文章存好了"].exists)
     }
 
     @MainActor func testSearchMatchesAllWords() {
@@ -78,7 +80,8 @@ extension ShelfTests {
 
 extension ShelfTests {
     // 17e 預設字級：分頁列上方至少完整看得到七篇，每列可點高度 44pt 以上
-    @MainActor func testSevenArticlesFitOnScreen() {
+    @MainActor func testSevenArticlesFitOnScreen() throws {
+        try XCTSkipIf(UITraitCollection.current.preferredContentSizeCategory.isAccessibilityCategory, "只規定預設字級")
         launch()
         app.tabBars.buttons["文章"].tap()
         let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-'"))
@@ -94,15 +97,18 @@ extension ShelfTests {
     }
 
     // 分組少時玻璃列縮到內容寬；裝不下時才拉滿
-    @MainActor func testShortStripHugsContent() {
+    @MainActor func testShortStripHugsContent() throws {
+        try XCTSkipIf(UITraitCollection.current.preferredContentSizeCategory.isAccessibilityCategory, "大字級時兩組就滿了")
         launch()
         let width = app.windows.firstMatch.frame.width
         app.tabBars.buttons["書"].tap()
         let strip = app.scrollViews["groupStrip"]
         XCTAssertTrue(strip.waitForExistence(timeout: 3))
-        XCTAssertLessThan(strip.frame.width, width - 60)
+        // 玻璃列＝分組加上右端固定的「整理」（右邊留 4 點）
+        func bar() -> Double { app.buttons["整理"].frame.maxX + 4 - strip.frame.minX }
+        XCTAssertLessThan(bar(), width - 60)
         app.tabBars.buttons["文章"].tap()
         XCTAssertTrue(app.buttons["group.市場週記"].waitForExistence(timeout: 3))
-        XCTAssertEqual(strip.frame.width, width - 32, accuracy: 2)
+        XCTAssertEqual(bar(), width - 32, accuracy: 2)
     }
 }

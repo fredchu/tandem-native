@@ -17,6 +17,21 @@ enum Indicator {
         min(max(center - viewport / 2, 0), max(content - viewport, 0))
     }
 
+    // 每組要多撐開幾點，邊緣才會切在某一組的字上；全部裝得下就是 0。
+    // 切在四分之三處：看得出被切掉，但中心還露著，點得到，旁白也按得到
+    static func stretch(words: [Double], room: Double) -> Double {
+        let widths = words.map { max($0 + 28, 44) }
+        guard room > 0, 8 + widths.reduce(0, +) + 2 * Double(widths.count - 1) > room else { return 0 }
+        var x = 4.0, best = 0.0
+        for (i, w) in widths.enumerated() {
+            let cut = x + w / 2 + words[i] / 4
+            if cut > room { break }
+            best = (room - cut) / (Double(i) + 0.5)
+            x += w + 2
+        }
+        return best
+    }
+
     // 旁白上下滑一次換一組；到底就不動
     static func step(from id: String, by n: Int, in ids: [String]) -> String? {
         guard let i = ids.firstIndex(of: id), ids.indices.contains(i + n) else { return nil }

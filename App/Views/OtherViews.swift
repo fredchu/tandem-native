@@ -27,7 +27,7 @@ struct HomeView: View {
             .tapeBackground()
             .refreshable { await store.refresh() }
             .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup() } }
-            .navigationTitle("並讀")
+            .tapeTitle("並讀")
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !store.status.line(store.items).isEmpty {
                     HStack {
@@ -39,7 +39,6 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).background(palette.tape)
                 }
             }
-            .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: reading + arrivals) } }
         }
@@ -145,8 +144,10 @@ struct BookGrid: View {
         .refreshable { await store.refresh() }
         .contentMargins(.top, insets.top + 4, for: .scrollContent)
         .contentMargins(.bottom, insets.bottom, for: .scrollContent)
+        .contentMargins(.leading, insets.leading, for: .scrollContent)
+        .contentMargins(.trailing, insets.trailing, for: .scrollContent)
         .background(palette.tape)
-        .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4)
+        .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4, ids: group.sections.flatMap(\.items).map(\.id))
         }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
@@ -216,8 +217,7 @@ struct SearchView: View {
                     ContentUnavailableView("找書名、作者、來源", systemImage: "magnifyingglass", description: Text("可以打好幾個詞，用空格分開。沒網路也能找。"))
                 } else if hits.isEmpty { ContentUnavailableView("找不到符合的項目", systemImage: "magnifyingglass", description: Text("試試少打幾個字，或換個關鍵字。")) }
             }
-            .navigationTitle("搜尋")
-            .toolbarTitleDisplayMode(.inlineLarge)
+            .tapeTitle("搜尋")
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: hits) } }
         }
         .searchable(text: $query, prompt: "書名、作者、來源")

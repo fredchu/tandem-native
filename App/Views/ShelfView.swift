@@ -34,8 +34,7 @@ struct ShelfView: View {
         NavigationStack {
             GroupPager(shelf: shelf, groups: groups) { arranging = true }
                 .background(palette.tape.ignoresSafeArea())
-                .navigationTitle(title)
-                .toolbarTitleDisplayMode(.inlineLarge)
+                .tapeTitle(title)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("排序與篩選", systemImage: "line.3.horizontal.decrease") {
@@ -88,7 +87,7 @@ struct GroupPager: View {
 
     var body: some View {
         GeometryReader { geo in
-            let insets = EdgeInsets(top: geo.safeAreaInsets.top, leading: 0, bottom: geo.safeAreaInsets.bottom, trailing: 0)
+            let insets = geo.safeAreaInsets // 內容鋪滿整個螢幕，瀏海與圓角由清單自己讓開
             if reduceMotion { fading(insets) } else { sliding(insets) }
         }
         .safeAreaBar(edge: .top, spacing: 0) {
@@ -190,6 +189,12 @@ struct GroupStrip: View {
     @State private var position = ScrollPosition()
     @State private var viewport = 0.0
     @State private var content = 0.0
+    @State private var more = false
+    @State private var whole = 0.0
+    @State private var button = 48.0 // 「整理」多寬，字級大時會變寬
+    @State private var words: [String: Double] = [:]
+    // 裝不下時把每組撐開一點，讓邊緣切在某一組的字上，一看就知道右邊還有
+    private var stretch: Double { Indicator.stretch(words: groups.map { words[$0.id] ?? 0 }, room: whole - 32 - button) }
     @AccessibilityFocusState private var focus: String?
 
     nonisolated private static let space = "strip"
@@ -197,40 +202,45 @@ struct GroupStrip: View {
     var body: some View {
         let ordered = groups.compactMap { frames[$0.id] }
         let pill = ordered.count == groups.count ? Indicator.frame(progress: pager.progress, frames: ordered) : nil
-        ScrollView(.horizontal) {
-            HStack(spacing: 2) {
-            ZStack(alignment: .topLeading) {
-                labels(palette.tapeInk, active: true)
-                if let pill {
-                    // 同一排字畫兩次：底片蓋到哪裡，墨字就露到哪裡
-                    ZStack(alignment: .topLeading) {
-                        Capsule().fill(.white).frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY)
-                        labels(Color(hex: 0x1A1A1A), active: false)
-                            .mask(alignment: .topLeading) { Capsule().frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY) }
+        HStack(spacing: 0) {
+            ScrollView(.horizontal) {
+                ZStack(alignment: .topLeading) {
+                    labels(palette.tapeInk, active: true)
+                    if let pill {
+                        // 同一排字畫兩次：底片蓋到哪裡，墨字就露到哪裡
+                        ZStack(alignment: .topLeading) {
+                            Capsule().fill(.white).frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY)
+                            labels(Color(hex: 0x1A1A1A), active: false)
+                                .mask(alignment: .topLeading) { Capsule().frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY) }
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
+                .coordinateSpace(.named(Self.space))
+                .padding(4)
+                .onGeometryChange(for: Double.self) { $0.size.width } action: { content = $0 }
             }
-            .coordinateSpace(.named(Self.space))
-                Button("整理", systemImage: "slider.horizontal.3", action: arrange)
-                    .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(.capsule).buttonStyle(.plain)
-            }
-            .padding(4)
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { content = $0 }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("groupStrip")
+            .scrollPosition($position)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.x + $0.containerSize.width < $0.contentSize.width - 1 } action: { more = $1 }
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { viewport = $0 }
+            .frame(maxWidth: content > 0 ? content : nil) // 裝不滿就縮到內容寬
+            // 右邊還有分組時，尾端淡掉，剛好切在兩組中間也看得出來
+            .mask { HStack(spacing: 0) { Rectangle(); LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .leading, endPoint: .trailing).frame(width: 18) } }
+            Button("整理", systemImage: "slider.horizontal.3", action: arrange)
+                .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+                .frame(minWidth: 44, minHeight: 44).contentShape(.capsule).buttonStyle(.plain).padding(.trailing, 4)
+                .onGeometryChange(for: Double.self) { $0.size.width } action: { button = $0 }
         }
-        .scrollIndicators(.hidden)
-        .accessibilityIdentifier("groupStrip")
-        .scrollPosition($position)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .onGeometryChange(for: Double.self) { $0.size.width } action: { viewport = $0 }
-        .frame(maxWidth: content > 0 ? content : nil) // 裝不滿就縮到內容寬
         .clipShape(.capsule)
         .glassEffect(.regular.tint(palette.tape.opacity(0.55)), in: .capsule)
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Double.self) { $0.size.width } action: { whole = $0 }
         .onChange(of: pill) { _, p in
             guard let p, viewport > 0 else { return }
             position.scrollTo(x: Indicator.offset(center: p.midX + 4, viewport: viewport, content: content))
@@ -242,7 +252,8 @@ struct GroupStrip: View {
             ForEach(Array(groups.enumerated()), id: \.element.id) { i, g in
                 Button { pick(g.id) } label: {
                     Text(g.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(color)
-                        .padding(.horizontal, 14).frame(minWidth: 44, minHeight: 44).contentShape(.capsule)
+                        .onGeometryChange(for: Double.self) { $0.size.width } action: { if active { words[g.id] = $0 } }
+                        .padding(.horizontal, 14 + stretch / 2).frame(minWidth: 44, minHeight: 44).contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { if active { frames[g.id] = $0 } }

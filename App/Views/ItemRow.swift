@@ -59,7 +59,32 @@ struct ItemRow: View {
 extension View {
     func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0) }
     func tapeRow() -> some View { modifier(TapeRow()) }
-    func tapeHeader() -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)) }
+    func tapeHeader(leading: Double = 0) -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16 + leading, bottom: 2, trailing: 16)) }
+    func tapeTitle(_ title: String) -> some View { modifier(TapeTitle(title: title)) }
+}
+
+// 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線
+private struct TapeTitle: ViewModifier {
+    let title: String
+    @State private var safe = 0.0
+    @State private var edge = 0.0 // 系統把導覽列左邊第一個元件放在哪裡
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .toolbarTitleDisplayMode(safe > 0 ? .inline : .inlineLarge)
+            .toolbar(removing: safe > 0 ? .title : nil)
+            .toolbar {
+                if safe > 0 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize().accessibilityAddTraits(.isHeader)
+                            .padding(.leading, max(0, safe + 16 - edge))
+                            .onGeometryChange(for: Double.self) { $0.frame(in: .global).minX } action: { edge = $0 }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            .onGeometryChange(for: Double.self) { $0.safeAreaInsets.leading } action: { safe = $0 }
+    }
 }
 
 private struct TapeRow: ViewModifier {
@@ -119,30 +144,32 @@ struct ItemList: View {
                                 .tapeRow() // 要放最外層，裡面的列底色才傳得到清單
                         }
                     } header: {
-                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader()
+                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader(leading: insets.leading) // 區標題不吃清單的左右邊界
                     }
                 }
             }
             .tapeList()
             .contentMargins(.top, insets.top, for: .scrollContent)
             .contentMargins(.bottom, insets.bottom, for: .scrollContent)
+            .contentMargins(.leading, insets.leading, for: .scrollContent)
+            .contentMargins(.trailing, insets.trailing, for: .scrollContent)
             .contentMargins(.vertical, insets, for: .scrollIndicators)
             .tapeBackground()
             .refreshable { await store.refresh() }
-            .keepsPosition(anchorKey, visible, proxy, top: insets.top)
+            .keepsPosition(anchorKey, visible, proxy, top: insets.top, ids: group.sections.flatMap(\.items).map(\.id))
         }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
 }
 
 extension View {
-    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double) -> some View {
-        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top))
+    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double, ids: [String]) -> some View {
+        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top, ids: ids))
     }
 }
 
 private struct KeepsPosition: ViewModifier {
-    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double
+    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double, ids: [String]
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
@@ -155,30 +182,52 @@ private struct KeepsPosition: ViewModifier {
             .task {
                 if var want = settings.anchor(key) {
                     want.id = store.currentID(for: want.id) // 原始檔改過就換了編號
-                    // SwiftUI 的清單只能對到最上面，差的幾點自己補。
-                    // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
-                    for n in 0 ..< 8 {
-                        if n == 0 || rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
-                        try? await Task.sleep(for: .milliseconds(16))
-                        if Task.isCancelled { return }
-                        guard let f = rows.frames[want.id], let view = finder.scrollView else { continue }
-                        if view.isTracking { break }
-                        let off = f.minY - rows.top - want.y
-                        if abs(off) >= 0.5 { view.contentOffset.y += off }
-                    }
+                    await hold(want)
                 }
                 ready = true
             }
-            .onScrollPhaseChange { old, phase in
-                if phase == .interacting { ready = true }
-                if ready, phase == .idle, old != .idle, let a = rows.anchor() { settings.setAnchor(a, key) }
+            // 來了新文章：系統記的是「第幾區第幾列」，多一區就會跳走，所以自己記住最上面那列再對回去。
+            // 本來就在最頂端的人要看到新的，不動
+            .onChange(of: ids) { _, new in
+                let known = Set(new)
+                guard let want = finder.want.flatMap({ known.contains($0.id) ? $0 : nil }) ?? (finder.atTop ? nil : rows.anchor(in: known)) else { return }
+                proxy.scrollTo(want.id, anchor: .top)
+                finder.job?.cancel()
+                finder.job = Task { await hold(want) }
             }
+            .onScrollPhaseChange { old, phase in
+                if phase == .interacting { ready = true; finder.want = nil }
+                if ready, phase == .idle, old != .idle { settings.setAnchor(finder.atTop ? nil : rows.anchor(), key) }
+            }
+    }
+
+    // SwiftUI 的清單只能對到最上面，差的幾點自己補。
+    // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
+    private func hold(_ want: ScrollAnchor) async {
+        finder.want = want
+        var found = false
+        for n in 0 ..< 8 {
+            if n == 0 || rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
+            try? await Task.sleep(for: .milliseconds(16))
+            if Task.isCancelled { return }
+            guard let f = rows.frames[want.id], let view = finder.scrollView else { continue }
+            if view.isTracking { break }
+            found = true
+            let off = f.minY - rows.top - want.y
+            if abs(off) >= 0.5 { view.contentOffset.y += off }
+        }
+        if found { finder.want = nil } // 沒找到就先留著，等資料進來再對
     }
 }
 
 private final class ScrollFinder {
     weak var probe: UIView?
-    // 跟探針同一個位置、直向的那個捲動元件
+    var want: ScrollAnchor? // 正要對回去的位置
+    var job: Task<Void, Never>?
+
+    var atTop: Bool { scrollView.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true }
+
+    // 探針是清單的背景，所以自己那一頁的清單一定排在它後面。換組淡入淡出時兩頁疊在一起，不可往前找到別頁
     var scrollView: UIScrollView? {
         guard let probe, let window = probe.window else { return nil }
         let here = probe.convert(probe.bounds, to: window)
@@ -187,10 +236,12 @@ private final class ScrollFinder {
             for sub in v.subviews { if let hit = search(sub) { return hit } }
             return nil
         }
-        var up: UIView? = probe.superview
-        while let v = up {
-            if let hit = search(v) { return hit }
-            up = v.superview
+        var child: UIView = probe
+        while let v = child.superview {
+            if let i = v.subviews.firstIndex(of: child) {
+                for next in v.subviews[(i + 1)...] { if let hit = search(next) { return hit } }
+            }
+            child = v
         }
         return nil
     }
@@ -212,8 +263,8 @@ final class VisibleRows {
     var frames: [String: CGRect] = [:]
     var top = 0.0
 
-    func anchor() -> ScrollAnchor? {
-        frames.filter { $0.value.maxY > top + 1 }
+    func anchor(in ids: Set<String>? = nil) -> ScrollAnchor? {
+        frames.filter { $0.value.maxY > top + 1 && ids?.contains($0.key) != false }
             .min { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }
             .map { ScrollAnchor(id: $0.key, y: $0.value.minY - top) }
     }

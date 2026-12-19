@@ -135,7 +135,7 @@ extension PagerTests {
         app.swipeUp(velocity: 260)
         let cells = app.buttons.matching(NSPredicate(format: "label CONTAINS '佚名' OR label CONTAINS '對照版'"))
         let width = app.windows.firstMatch.frame.width
-        guard let cell = cells.allElementsBoundByIndex.first(where: { $0.frame.minX >= 0 && $0.frame.maxX <= width && $0.frame.minY > 220 && $0.isHittable })
+        guard let cell = cells.allElementsBoundByIndex.first(where: { $0.frame.minX >= 0 && $0.frame.maxX <= width && $0.frame.midY > 220 && $0.frame.midY < app.frame.height })
         else { return XCTFail("找不到封面") }
         let label = cell.label, y = cell.frame.minY
         XCUIDevice.shared.press(.home)
