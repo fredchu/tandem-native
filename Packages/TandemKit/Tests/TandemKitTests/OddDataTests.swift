@@ -295,7 +295,8 @@ import Testing
       try await URLSession.shared.data(from: URL(string: path, relativeTo: base)!).0
     }
     let rows = try JSONSerialization.jsonObject(with: await get("/api/library")) as! [String: Any]
-    let id = (rows["items"] as! [[String: Any]]).filter { $0["kind"] as? String == "md" }.map { $0["id"] as! String }.sorted().last!
+    // 前 20 篇是「強制關掉不掉資料」在用，最後一篇是進度來回在用。同時跑會互相蓋掉，所以挑倒數第四篇。
+    let id = (rows["items"] as! [[String: Any]]).filter { $0["kind"] as? String == "md" }.map { $0["id"] as! String }.suffix(4).first!
     let at = Double(Int(Date().timeIntervalSince1970 * 1000)) + 0.5
     var request = URLRequest(url: URL(string: "/api/progress/" + id, relativeTo: base)!)
     request.httpMethod = "PUT"
