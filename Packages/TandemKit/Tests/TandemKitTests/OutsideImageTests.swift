@@ -133,6 +133,27 @@ actor Sites {
     #expect(s.items[0].images == .complete)
   }
 
+  // 抓回來的每一張都要有下落，而且對得上自己的網址。編譯器的毛病只有 Release 才有（見 Pictures.run），要這樣跑：
+  // swift test -c release -Xswiftc -enable-testing --package-path Packages/TandemKit --filter OutsideImageTests
+  @Test func everyPictureIsAccountedFor() async throws {
+    let paths = (0..<30).map { $0 % 2 == 0 ? "/api/img/\(10 + $0).png" : "https://photos.example/\(10 + $0).png" }
+    var content = Content(folder: "content/a/x")
+    content.pictures = Set(paths)
+    let folder = f.root.appendingPathComponent(content.folder)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let job = Pictures(root: f.root, room: .max) { path in
+      if path.contains("/15") { throw Trouble.content }
+      if path.contains("/17") { throw Trouble.timeout }
+      return Sites.png + Data(path.utf8)
+    }
+    let result = await job.run(content) { _ in true }
+    #expect(result.broken == ["https://photos.example/15.png"] && result.shaky == ["https://photos.example/17.png"])
+    #expect(Set(result.files.keys) == Set(paths).subtracting(result.broken).subtracting(result.shaky))
+    for (path, file) in result.files {
+      #expect(try Data(contentsOf: folder.appendingPathComponent(file.name)) == Sites.png + Data(path.utf8))
+    }
+  }
+
   // 舊紀錄只有張數。文章在 /api/md/，書在 /api/doc/，兩種都要從手機裡的內文找回來。
   @Test func oldRecordsAreFilledFromSavedText() async throws {
     await server.set(ids: ["a", "book"], pictures: [])
