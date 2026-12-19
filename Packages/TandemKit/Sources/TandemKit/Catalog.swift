@@ -90,7 +90,10 @@ struct Disk: Sendable {
   let queue: DatabaseQueue
   init(root: URL) throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    queue = try DatabaseQueue(path: root.appendingPathComponent("library.sqlite").path)
+    // 預設是別的連線正在寫就馬上報錯；改成排隊等，最多五秒。
+    var config = Configuration()
+    config.busyMode = .timeout(5)
+    queue = try DatabaseQueue(path: root.appendingPathComponent("library.sqlite").path, configuration: config)
     var migrations = DatabaseMigrator()
     migrations.registerMigration("v1") { db in
       try db.execute(

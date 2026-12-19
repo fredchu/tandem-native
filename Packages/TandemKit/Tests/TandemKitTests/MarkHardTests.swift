@@ -138,6 +138,8 @@ import Testing
     guard ProcessInfo.processInfo.environment["TANDEM_CHANGES_DEMO"] == "1", let s = try await device(), let env = s.env, let port = env.baseURL.port else { return }
     let books = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../../build/demo-\(port)/.data/books").standardizedFileURL
+    try #require(FileManager.default.fileExists(atPath: books.path),
+      "找不到示範書庫 \(books.path)。這個測試要改文章，示範站必須從同一個工作樹用 Tools/demo/run.sh 開。")
     let name = "換版測試\(UUID().uuidString.prefix(6))"
     let file = books.appendingPathComponent(name + ".md")
     let body = "河邊的燈一盞一盞亮起來。\n\n老船夫把繩子繫在第三根木樁上。\n\n夜裡的風帶著青草的味道。\n"

@@ -19,6 +19,8 @@ public final class LibraryStore {
   }
   @ObservationIgnored private var refreshing = false
   @ObservationIgnored private var opening: Task<Void, Error>?
+  @ObservationIgnored private var reopener: Task<Void, Never>?
+  @ObservationIgnored private var reopenTries = 0
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
   @ObservationIgnored var flushing = false
   @ObservationIgnored private var flushAgain = false
@@ -118,6 +120,7 @@ public final class LibraryStore {
       startFill()
     } catch {
       isLoaded = true
+      if disk == nil { reopenLater() }
       let trouble = Trouble(error)
       if trouble == .content { status.link = .serverError } else { judge(trouble) }
     }
@@ -151,6 +154,22 @@ public final class LibraryStore {
     }
   }
 
+  // 一個設定的內容壞掉就用預設值；資料庫讀不到則照樣算失敗。
+  private static func readable<T>(_ read: () throws -> T?) throws -> T? {
+    do { return try read() } catch is DecodingError { return nil }
+  }
+  // 開不了資料庫，例如手機剛開機還沒解鎖：過一下自己再試，間隔逐漸拉長到一分鐘。
+  private func reopenLater() {
+    guard reopener == nil else { return }
+    let wait = min(60, pow(2, Double(reopenTries)))
+    reopenTries += 1
+    reopener = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(wait))
+      self?.reopener = nil
+      await self?.refresh()
+    }
+  }
+
   // 先把書櫃放上畫面，檔案在不在等一下背景再查。
   // 系統喚醒與畫面出現可能同時來，只開一次，後到的等同一次。
   func open() async throws {
@@ -166,12 +185,16 @@ public final class LibraryStore {
       let db = try Disk(root: root)
       return (db, try await db.load())
     }.value
+    // 全部讀到了才算開好。只開一半就當成開好，之後不會再讀，釘選和待送的看起來就不見了。
+    let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
+    let last: Date? = try Self.readable { try db.read("sync") }
     try annotations.load(db)
     disk = db
-    policy = try db.read("policy") ?? policy
-    status.lastSuccess = try db.read("sync")
+    reopenTries = 0
+    policy = saved ?? policy
+    status.lastSuccess = last
     publish(rows)
-    try moveMarks()
+    try? moveMarks()  // 沒搬成，下次更新書目會再搬
     isLoaded = true
     restoreDownloads()
     playback.restore()
