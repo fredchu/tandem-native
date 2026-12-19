@@ -1,7 +1,7 @@
 import {getS2T,type Book} from './upstream/src/reader/engine'
 
 export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<void>,
-  openAt:(n:number,pos:any)=>Promise<boolean>){
+  openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean){
   const data=document.body.dataset
   let pages=false, sequence=0
   function apply(options:any={}){
@@ -19,6 +19,8 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
   async function convert(on:boolean){
     const book=current(), mine=++sequence
     const converter=on?await getS2T():null
+    // 正在換章就等它開好，不然會把人拉回原來那章
+    while(loading()&&host.isConnected&&mine===sequence)await new Promise(done=>setTimeout(done,30))
     if(current()!==book||mine!==sequence)return
     const {off}=book.topPos()
     book.s2t=converter

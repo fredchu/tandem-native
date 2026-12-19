@@ -12,6 +12,7 @@ import Testing
   var opens = [URL](), seeks = [Double]()
   var stuck = false  // 一直緩衝，不出聲
   var silent = false  // 開了檔也沒有任何回音
+  var refuses = 0  // 接下來幾次跳轉不成功
   func open(_ url: URL) {
     opens.append(url)
     control = .paused
@@ -20,6 +21,10 @@ import Testing
   }
   func seek(_ seconds: Double) async -> Bool {
     seeks.append(seconds)
+    if refuses > 0 {
+      refuses -= 1
+      return false
+    }
     position = seconds
     return true
   }

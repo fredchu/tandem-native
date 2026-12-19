@@ -13,7 +13,8 @@ struct Ledger: Codable {
   var places = [String: Position]()
 }
 
-@MainActor struct LossTests {
+// 跟 MarkHardTests 用同一批文章，放在同一組裡排隊跑，才不會互相刪掉畫線。
+extension MarkHardTests {
   static func store(_ root: String, _ port: String) -> LibraryStore {
     LibraryStore(environment: .init(
       baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: URL(fileURLWithPath: root), allowsWrites: true))
@@ -35,7 +36,7 @@ struct Ledger: Codable {
 
     // 離線：二十次畫線與進度，其中有加備註、有擦掉。做完馬上強制關閉，沒有收尾。
     await #expect(processExitsWith: .signal(SIGKILL)) { [root = root as String, port = port as String] in
-      try await MainActor.run { LossTests.store(root, port) }.drawThenDie(LossTests.book(root))
+      try await MainActor.run { MarkHardTests.store(root, port) }.drawThenDie(MarkHardTests.book(root))
     }
     let ledger = try JSONDecoder().decode(Ledger.self, from: Data(contentsOf: Self.book(root)))
     #expect(ledger.marks.count == 16 && ledger.erased.count == 4 && ledger.places.count == 20)
@@ -45,7 +46,7 @@ struct Ledger: Codable {
       // 剛好關在那一刻才算；一路送完沒關到，子程式會正常結束，這裡就會紅。
       await #expect(processExitsWith: .signal(SIGKILL)) {
         [root = root as String, port = port as String, n = n as Int, marks = marks as Bool] in
-        await MainActor.run { LossTests.store(root, port) }.sendThenDie(n, marks)
+        await MainActor.run { MarkHardTests.store(root, port) }.sendThenDie(n, marks)
       }
     }
 
@@ -76,7 +77,7 @@ struct Ledger: Codable {
 
 extension LibraryStore {
   fileprivate func drawThenDie(_ book: URL) async throws {
-    LossTests.cut(self)
+    MarkHardTests.cut(self)
     await refresh()
     let ids = items.filter { $0.kind == .md }.prefix(20).map(\.id)
     var ledger = Ledger()

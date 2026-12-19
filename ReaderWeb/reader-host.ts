@@ -9,7 +9,7 @@ let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
-const layout=typography(host,()=>book,jump,openAt)
+const layout=typography(host,()=>book,jump,openAt,()=>loading)
 const marksUI=annotations(()=>book,post)
 function overall(frac:number){
   const {item,ch}=book
@@ -129,7 +129,7 @@ async function openAt(n:number,pos:any){
   delete lastGood.anchor
   place(pos)
   loading=false
-  voice.check()
+  voice.opened()
   return true
 }
 function moved(){
