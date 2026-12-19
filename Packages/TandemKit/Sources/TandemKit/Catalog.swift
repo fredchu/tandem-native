@@ -234,7 +234,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
   ) {
     completionHandler(nil)
   }
-  static func send(_ env: TandemEnvironment, _ path: String, _ body: Data? = nil) async throws
+  static func send(_ env: TandemEnvironment, _ path: String, _ body: Data? = nil, method: String = "PUT") async throws
     -> Data
   {
     guard path.hasPrefix("/api/"),
@@ -248,7 +248,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
       guard env.allowsWrites, ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host) else {
         throw HTTPFailure(code: 405)
       }
-      request.httpMethod = "PUT"
+      request.httpMethod = method
       request.httpBody = body
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }

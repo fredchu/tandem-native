@@ -8,6 +8,8 @@ public final class LibraryStore {
   public private(set) var isLoaded = false
   public private(set) var status = SyncStatus()
   @ObservationIgnored var records: [String: Record] = [:]
+  let annotations = Annotations()
+  @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
   @ObservationIgnored var fetch: @Sendable (String) async throws -> Data = { _ in
@@ -140,10 +142,12 @@ public final class LibraryStore {
       let db = try Disk(root: root)
       return (db, try await db.load())
     }.value
+    try annotations.load(db)
     disk = db
     policy = try db.read("policy") ?? policy
     status.lastSuccess = try db.read("sync")
     publish(rows)
+    try moveMarks()
     isLoaded = true
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
@@ -252,6 +256,7 @@ public final class LibraryStore {
     if next != records || items.map(\.id) != entries.map(\.id) {
       publish(rows.compactMap { next[$0] })
     }
+    try moveMarks()
     status.lastSuccess = now
     if !paused && deferred.isEmpty {
       for id in absent {
@@ -334,10 +339,10 @@ public final class LibraryStore {
     }
     return item
   }
-  private func counts() {
+  func counts() {
     var next = status
-    next.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
-    next.deadWrites = records.values.filter(\.dead).count
+    next.pendingWrites = annotations.queue.pending.count + records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    next.deadWrites = annotations.queue.failed.count + records.values.filter(\.dead).count
     if next != status { status = next }
   }
   func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
@@ -790,7 +795,7 @@ extension LibraryStore {
 
   // alive：剛剛才連上過伺服器，這時單筆失敗就是那一筆的問題。
   func flush(alive: Bool = false) async {
-    guard env?.allowsWrites == true else { return }
+    guard status.link != .unauthorized, env?.allowsWrites == true else { return }
     flushAgain = true
     guard !flushing else { return }
     flushing = true
@@ -822,6 +827,7 @@ extension LibraryStore {
         }
       }
       if stopped { return }
+      if let trouble = await flushMarks() { judge(trouble); return }
     }
   }
   private func waitingToSend() -> [String] {

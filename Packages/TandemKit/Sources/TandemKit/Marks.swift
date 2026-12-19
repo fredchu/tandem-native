@@ -30,18 +30,6 @@ public struct ReaderMark: Identifiable, Codable, Hashable, Sendable {
 
 public enum SelectionAction: Sendable { case highlight, note }
 
-extension LibraryStore {
-  public func marks(for id: String) -> [ReaderMark] { [] }
-
-  @discardableResult
-  public func addMark(_ id: String, selection: ReaderSelection, note: String? = nil) throws -> ReaderMark {
-    throw ReaderError.missing
-  }
-
-  public func editMark(_ mark: ReaderMark, note: String?) throws { throw ReaderError.missing }
-  public func deleteMark(_ mark: ReaderMark) throws { throw ReaderError.missing }
-}
-
 extension ReaderSession {
   public func go(mark: ReaderMark) {}
 }

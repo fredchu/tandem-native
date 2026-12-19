@@ -55,6 +55,7 @@ public final class ReaderSession {
     self.store = store
     self.book = book
     self.local = local
+    store.prepareMarks(item.id, book)
     store.hold(book.content.folder)
     store.readers[item.id] = WeakReader(session: self)
     // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
@@ -155,7 +156,7 @@ public final class ReaderSession {
   private func begin() {
     guard let book else { return }
     var arguments: [String: Any] = [
-      "marks": object(book.marksData) ?? [], "pos": position.map(json) ?? NSNull(),
+      "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(),
     ]
     arguments["item"] = object(book.itemData) ?? NSNull()
