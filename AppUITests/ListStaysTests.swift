@@ -120,6 +120,24 @@ nonisolated final class ListStaysTests: XCTestCase {
         }
     }
 
+    // 再點一次分頁之後轉向，要停在原本那一組
+    @MainActor func testRotateAfterTappingTabAgain() throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        launch(server, group: "丙刊")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.tabBars.buttons["文章"].tap()
+        sleep(1)
+        for side in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight] {
+            XCUIDevice.shared.orientation = side
+            sleep(2)
+            shot("rotateKeepsGroup")
+            XCTAssertTrue(app.buttons["group.丙刊"].isSelected, "\(side.rawValue)")
+            let w = app.windows.firstMatch.frame.width
+            let shown = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-3'")).allElementsBoundByIndex.map(\.frame)
+            XCTAssertTrue(shown.contains { $0.minX >= 0 && $0.maxX <= w + 1 && $0.width > w * 0.7 }, "\(side.rawValue) 停在兩組中間 \(shown.prefix(2)) 寬 \(w)")
+        }
+    }
+
     // 不管分組剛好裝到哪裡，「整理」都整顆看得到
     @MainActor func testArrangeAlwaysVisible() throws {
         let server = try FakeLibrary(); defer { server.stop() }

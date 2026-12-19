@@ -77,6 +77,7 @@ struct GroupPager: View {
     @State private var selected = ItemGroup.all
     @State private var restored = false
     @State private var dim = false
+    @State private var turning: Task<Void, Never>? // 正在轉向：位置還沒對好，這時的頁碼不算
 
     private var ids: [String] { groups.map(\.id) }
     private var reduceMotion: Bool {
@@ -130,17 +131,31 @@ struct GroupPager: View {
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
             .scrollPosition($position)
-            .onScrollGeometryChange(for: Double.self) { g in
-                g.containerSize.width > 0 ? g.contentOffset.x / g.containerSize.width : 0
-            } action: { _, p in
-                guard restored else { return }
+            .onScrollGeometryChange(for: CGSize.self) { g in
+                CGSize(width: g.containerSize.width, height: g.contentOffset.x)
+            } action: { old, new in
+                guard restored, turning == nil, old.width == new.width, new.width > 0 else { return }
+                let p = new.height / new.width
                 pager.moved(p, ids)
                 let i = Int(p.rounded())
                 if groups.indices.contains(i), selected != groups[i].id { selected = groups[i].id }
             }
-            .onScrollPhaseChange { _, phase in if phase == .idle, restored { pager.rest(ids) } }
+            .onScrollPhaseChange { _, phase in if phase == .idle, restored, turning == nil { pager.rest(ids) } }
             .opacity(dim ? 0 : 1)
             .ignoresSafeArea()
+            // 轉向後位置還照舊寬度算，會停在兩組中間，所以捲回記住的那一組
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { old, new in
+                guard old > 0, restored, let id = pager.settled, let i = ids.firstIndex(of: id) else { return }
+                position.scrollTo(x: Double(i) * new) // 用組名的話，第二次轉向時系統當成沒變，不會捲
+                turning?.cancel()
+                turning = Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard !Task.isCancelled else { return }
+                    selected = id
+                    pager.jump(to: i, ids)
+                    turning = nil
+                }
+            }
     }
 
     @ViewBuilder private func page(_ g: ItemGroup, _ insets: EdgeInsets) -> some View {
