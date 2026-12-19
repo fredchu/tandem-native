@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 
 @MainActor @Observable
@@ -13,6 +14,11 @@ public final class LibraryStore {
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var filling = false
+  @ObservationIgnored private var monitor: NWPathMonitor?
+  public private(set) var policy = StoragePolicy()
+  @ObservationIgnored var wifi = false
+  @ObservationIgnored var interruptAt: Int?
   public init(environment: TandemEnvironment) {
     env = environment
     fetch = { try await Transport.send(environment, $0) }
@@ -27,7 +33,21 @@ public final class LibraryStore {
   {
     LibraryStore(items: items, status: status)
   }
-  public func start() { Task { await refresh() } }
+  public func start() {
+    if monitor == nil, env != nil {
+      let path = NWPathMonitor()
+      monitor = path
+      path.pathUpdateHandler = { [weak self] path in
+        Task { @MainActor in
+          guard let self else { return }
+          self.wifi = path.usesInterfaceType(.wifi)
+          if path.status == .satisfied { await self.refresh() }
+        }
+      }
+      path.start(queue: DispatchQueue(label: "Tandem.Network"))
+    }
+    Task { await refresh() }
+  }
   public func refresh() async {
     guard !refreshing, let env else { return }
     refreshing = true
@@ -39,16 +59,49 @@ public final class LibraryStore {
       if disk == nil {
         let (db, rows) = try await Task.detached {
           let db = try Disk(root: env.root)
-          return (db, try db.load())
+          var list = try db.load()
+          let contentRoot = env.root.appendingPathComponent("content")
+          let fm = FileManager.default
+          let snapshot = list
+          let live = Set(snapshot.compactMap { $0.bundle?.folder })
+          Task.detached(priority: .utility) {
+            for row in snapshot {
+              let dir = contentRoot.appendingPathComponent(row.entry.id)
+              for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                guard UUID(uuidString: name.replacingOccurrences(of: ".partial", with: "")) != nil,
+                  !live.contains("content/" + row.entry.id + "/" + name)
+                else { continue }
+                let file = dir.appendingPathComponent(name)
+                if let date = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                  date.timeIntervalSinceNow < -3600
+                {
+                  try? fm.removeItem(at: file)
+                }
+              }
+            }
+          }
+          for i in list.indices {
+            guard let content = list[i].bundle else { continue }
+            if !content.valid(root: env.root) {
+              list[i].text = .queued
+              list[i].bundle = nil
+              list[i].images = .none
+            } else if !content.valid(root: env.root, images: true) {
+              list[i].images = .partial
+            }
+          }
+          return (db, list)
         }.value
         disk = db
+        policy = try db.read("policy") ?? policy
         status.lastSuccess = try db.read("sync")
         publish(rows)
         isLoaded = true
       }
       status.phase = .library
       let data = try await fetch("/api/library")
-      let catalog = try await Task.detached { try JSONDecoder().decode(Catalog.self, from:data) }.value
+      let catalog = try await Task.detached { try JSONDecoder().decode(Catalog.self, from: data) }
+        .value
       let entries = catalog.items + catalog.rejected.compactMap { records[$0]?.entry }
       status.link = catalog.rejected.isEmpty ? .online : .serverError
       guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
@@ -57,11 +110,16 @@ public final class LibraryStore {
         })
       else { return }
       try await reconcile(entries)
+      await fill()
     } catch {
       isLoaded = true
-      if [401,403].contains((error as? HTTPFailure)?.code ?? 0) { status.link = .unauthorized }
-      else if error is URLError { status.link = .offline }
-      else { status.link = .serverError }
+      if [401, 403].contains((error as? HTTPFailure)?.code ?? 0) {
+        status.link = .unauthorized
+      } else if error is URLError {
+        status.link = .offline
+      } else {
+        status.link = .serverError
+      }
     }
   }
 
@@ -70,25 +128,25 @@ public final class LibraryStore {
     let ids = Set(entries.map(\.id))
     let absent = Set(records.keys).subtracting(ids)
     guard let disk else { return }
-    let paused = try disk.pausesRemoval(ids,previous:items.count,now:Date())
+    let paused = try disk.pausesRemoval(ids, previous: items.count, now: Date())
     var moves = [String: [String]]()
     var deferred = Set<String>()
     if !absent.isEmpty {
       let fresh = entries.filter { records[$0.id] == nil }
       let request = fetch
-      for offset in stride(from:0,to:fresh.count,by:4) {
-        await withTaskGroup(of:(String,[String]?).self) { group in
+      for offset in stride(from: 0, to: fresh.count, by: 4) {
+        await withTaskGroup(of: (String, [String]?).self) { group in
           for e in fresh.dropFirst(offset).prefix(4) {
             group.addTask {
               do {
-                let detail = try JSONDecoder().decode(Detail.self,from:await request("/api/item/"+e.id))
-                return (e.id,detail.movedFrom ?? [])
-              } catch { return (e.id,nil) }
+                let detail = try JSONDecoder().decode(
+                  Detail.self, from: await request("/api/item/" + e.id))
+                return (e.id, detail.movedFrom ?? [])
+              } catch { return (e.id, nil) }
             }
           }
-          for await (id,old) in group {
-            if let old { moves[id] = old.filter(absent.contains) }
-            else { deferred.insert(id) }
+          for await (id, old) in group {
+            if let old { moves[id] = old.filter(absent.contains) } else { deferred.insert(id) }
           }
         }
       }
@@ -129,18 +187,26 @@ public final class LibraryStore {
         old.successor = e.id
         next[id] = old
       }
+      if let bundle = row.bundle, records[e.id]?.visible == false, let root = env?.root,
+        !bundle.valid(root: root)
+      {
+        row.bundle = nil
+        row.text = .queued
+        row.images = .none
+      }
       next[e.id] = row
     }
     let rows = (entries.map(\.id) + absent).compactMap { next[$0] }
     let changed = rows.filter { records[$0.entry.id] != $0 }
     let prior = records
-    try await Task.detached { try disk.save(changed,at:now) }.value
+    try await Task.detached { try disk.save(changed, at: now) }.value
     // 資料庫寫入期間可能剛好有人釘選或留下進度。
     var concurrent = [Record]()
-    for (id,current) in records where prior[id] != current {
+    for (id, current) in records where prior[id] != current {
       var merged = current
       if let updated = next[id] {
-        merged.entry = updated.entry; merged.visible = updated.visible
+        merged.entry = updated.entry
+        merged.visible = updated.visible
       }
       next[id] = merged
       concurrent.append(merged)
@@ -162,8 +228,15 @@ public final class LibraryStore {
   }
   private func publish(_ rows: [Record]) {
     records = Dictionary(uniqueKeysWithValues: rows.map { ($0.entry.id, $0) })
-    items = rows.filter(\.visible).map(\.item)
+    items = rows.filter(\.visible).map(display)
     counts()
+  }
+  private func display(_ row: Record) -> LibraryItem {
+    var item = row.item
+    if let root = env?.root, let content = row.bundle, let path = content.cover {
+      item.coverFile = content.url(path, root: root)
+    }
+    return item
   }
   private func counts() {
     status.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
@@ -177,12 +250,18 @@ public final class LibraryStore {
       return
     }
     records[id] = row
-    if let i = items.firstIndex(where: { $0.id == id }) { items[i] = row.item }
+    if let i = items.firstIndex(where: { $0.id == id }) { items[i] = display(row) }
     counts()
   }
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
+    if on && status.link == .online && records[id]?.images != .complete {
+      Task {
+        await cache(id, images: wifi)
+        await evict()
+      }
+    }
   }
   public func markFinished(_ id: String) { mark(id, 1) }
   public func restart(_ id: String) { mark(id, 0) }
@@ -210,5 +289,107 @@ extension LibraryStore {
       current = next
     }
     return current
+  }
+}
+
+extension LibraryStore {
+  public func setPolicy(_ p: StoragePolicy) {
+    policy = p
+    do { try disk?.setPolicy(p) } catch { status.link = .serverError }
+    if isLoaded { Task { await fill() } }
+  }
+  public func storageUsage() async -> StorageUsage {
+    records.values.reduce(into: StorageUsage()) { total, row in
+      guard let u = row.bundle?.usage else { return }
+      total.text += u.text
+      total.images += u.images
+    }
+  }
+  func evict() async {
+    guard let root = env?.root else { return }
+    let usage = await storageUsage()
+    var size = usage.text + usage.images
+    let candidates = records.values.filter { !$0.pinned && $0.bundle != nil }.sorted {
+      ($0.opened ?? .distantPast) < ($1.opened ?? .distantPast)
+    }
+    for row in candidates where size > policy.limitBytes {
+      guard let content = row.bundle else { continue }
+      let id = row.entry.id
+      let keep = row.entry.kind == .md || row.entry.source == "Podcast" || row.entry.kind == .audio
+      let removing = content.files.filter { !keep || $0.value.image }
+      guard !removing.isEmpty else { continue }
+      update(id) {
+        $0.images = .none
+        if keep {
+          $0.bundle?.files = content.files.filter { !$0.value.image }
+        } else {
+          $0.bundle = nil
+          $0.text = .none
+        }
+      }
+      for (path, file) in removing where records[id]?.bundle?.files[path] == nil {
+        if let url = content.url(path, root: root) { try? FileManager.default.removeItem(at: url) }
+        size -= file.bytes
+      }
+    }
+  }
+
+  func cache(_ id: String, images: Bool) async {
+    guard let env, let row = records[id], row.visible else { return }
+    let job = Download(
+      root: env.root, id: id, images: images, interrupt: interruptAt, fetch: fetch,
+      previous: row.bundle)
+    do {
+      let content = try await Task.detached { try await job.run() }.value
+      guard records[id]?.bundle?.folder == row.bundle?.folder, records[id]?.visible == true else {
+        return
+      }
+      update(id) {
+        $0.bundle = content
+        $0.text = .complete
+        $0.images = content.missing == 0 ? .complete : .partial
+      }
+      if let old = row.bundle, records[id]?.bundle?.folder == content.folder {
+        try? FileManager.default.removeItem(at: env.root.appendingPathComponent(old.folder))
+      }
+    } catch {
+      if records[id]?.bundle == nil { update(id) { $0.text = .failed } }
+      if let e = error as? HTTPFailure, [401, 403].contains(e.code) { status.link = .unauthorized }
+    }
+  }
+  private func wantsImages(_ item: LibraryItem) -> Bool {
+    guard wifi else { return false }
+    if item.pinned || records[item.id]?.opened != nil { return true }
+    switch policy.images {
+    case .none: return false
+    case .all: return true
+    case .days(let n):
+      return max(item.added, item.firstSeen).timeIntervalSinceNow >= -86400 * Double(n)
+    }
+  }
+  private func fill() async {
+    guard !filling else { return }
+    filling = true
+    defer {
+      filling = false
+      status.phase = .idle
+    }
+    let work = items.filter { item in
+      let saved = records[item.id]?.bundle
+      if let saved { return wifi && saved.checked.timeIntervalSinceNow < -604800 }
+      return item.pinned || item.kind != .epub || item.source == "Podcast"
+    }.sorted { $0.pinned && !$1.pinned }
+    for (i, item) in work.enumerated() {
+      guard status.link == .online else { return }
+      status.phase = .texts(done: i, total: work.count)
+      await cache(item.id, images: item.pinned && wifi)
+    }
+    let pending = items.filter { $0.text == .complete && $0.images != .complete && wantsImages($0) }
+    for (i, item) in pending.enumerated() {
+      guard status.link == .online && wifi else { return }
+      status.phase = .images(done: i, total: pending.count)
+      await cache(item.id, images: true)
+    }
+    await evict()
   }
 }

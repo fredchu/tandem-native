@@ -8,20 +8,20 @@ struct Position: Codable, Equatable, Sendable {
 }
 struct Catalog: Decodable {
   private struct Row: Decodable {
-    struct Key: Decodable { let id:String }
-    let entry:Entry?, id:String?
+    struct Key: Decodable { let id: String }
+    let entry: Entry?, id: String?
     init(from decoder: Decoder) throws {
-      entry = try? Entry(from:decoder)
-      id = try? Key(from:decoder).id
+      entry = try? Entry(from: decoder)
+      id = try? Key(from: decoder).id
     }
   }
   private enum Keys: CodingKey { case items }
-  let items:[Entry], rejected:Set<String>
+  let items: [Entry], rejected: Set<String>
   init(from decoder: Decoder) throws {
-    let rows = try decoder.container(keyedBy:Keys.self).decode([Row].self,forKey:.items)
+    let rows = try decoder.container(keyedBy: Keys.self).decode([Row].self, forKey: .items)
     items = rows.compactMap(\.entry)
     rejected = Set(rows.filter { $0.entry == nil }.compactMap(\.id))
-    if rows.contains(where:{ $0.id == nil }) { throw HTTPFailure(code:422) }
+    if rows.contains(where: { $0.id == nil }) { throw HTTPFailure(code: 422) }
   }
 }
 struct Entry: Codable, Sendable, Equatable {
@@ -39,6 +39,7 @@ struct Record: Codable, Sendable, Equatable {
   var local: Position?, conflict: Position?, baseAt: Int64?, verifying: Position?
   var dead = false
   var successor: String?
+  var bundle: Content?, opened: Date?
   var text = LocalState.none, images = LocalState.none
   var item: LibraryItem {
     let e = entry
@@ -53,7 +54,8 @@ struct Record: Codable, Sendable, Equatable {
     v.imageBook = e.imageBook ?? false
     v.simplified = e.simplified ?? false
     v.chapters = e.chapters ?? 1
-    let p = baseAt == nil && (e.progress?.at ?? 0) > (local?.at ?? 0) ? e.progress : local ?? e.progress
+    let p =
+      baseAt == nil && (e.progress?.at ?? 0) > (local?.at ?? 0) ? e.progress : local ?? e.progress
     v.progress = p?.all
     v.progressChapter = p?.ch
     v.progressAt = p.map { Date(timeIntervalSince1970: Double($0.at) / 1000) }
@@ -82,16 +84,23 @@ struct Disk: Sendable {
   func load() throws -> [Record] {
     try queue.read { db in
       try Row.fetchAll(db, sql: "SELECT id,data FROM library ORDER BY rowid").compactMap { row in
-        let data:Data = row["data"]
-        let id:String = row["id"]
+        let data: Data = row["data"]
+        let id: String = row["id"]
         let decoder = JSONDecoder()
-        if let record = try? decoder.decode(Record.self,from:data), record.entry.id == id { return record }
+        if let record = try? decoder.decode(Record.self, from: data), record.entry.id == id {
+          return record
+        }
         // 舊格式只補缺少的欄位。保留未能復原的原始列，供下次同步重抓。
-        guard var json = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { return nil }
-        let defaults:[String:Any] = ["visible":true,"dead":false,"pinned":false,"images":"none","text":"none"]
-        json.merge(defaults) { old,_ in old }
-        guard let bytes = try? JSONSerialization.data(withJSONObject:json),
-          let record = try? decoder.decode(Record.self,from:bytes),record.entry.id == id else { return nil }
+        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+          return nil
+        }
+        let defaults: [String: Any] = [
+          "visible": true, "dead": false, "pinned": false, "images": "none", "text": "none",
+        ]
+        json.merge(defaults) { old, _ in old }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: json),
+          let record = try? decoder.decode(Record.self, from: bytes), record.entry.id == id
+        else { return nil }
         return record
       }
     }
@@ -156,23 +165,29 @@ final class Transport: NSObject, URLSessionTaskDelegate {
 }
 
 extension Disk {
-  struct Shrink: Codable { var ids:Set<String>; var since:Date }
-  func pausesRemoval(_ ids:Set<String>,previous:Int,now:Date) throws -> Bool {
-    let baseline:Int = try read("baseline") ?? previous
-    let last:Shrink? = try read("shrink")
+  struct Shrink: Codable {
+    var ids: Set<String>
+    var since: Date
+  }
+  func pausesRemoval(_ ids: Set<String>, previous: Int, now: Date) throws -> Bool {
+    let baseline: Int = try read("baseline") ?? previous
+    let last: Shrink? = try read("shrink")
     if ids.count * 5 <= baseline * 4 {
       if last?.ids != ids {
-        try queue.write { try Self.set($0,"shrink",Shrink(ids:ids,since:now)) }
+        try queue.write { try Self.set($0, "shrink", Shrink(ids: ids, since: now)) }
         return true
       }
-      if let last, now.timeIntervalSince(last.since)<604800 { return true }
+      if let last, now.timeIntervalSince(last.since) < 604800 { return true }
     }
     if last != nil || baseline != ids.count {
       try queue.write { db in
-        try Self.set(db,"baseline",ids.count)
-        if last != nil { try db.execute(sql:"DELETE FROM meta WHERE key='shrink'") }
+        try Self.set(db, "baseline", ids.count)
+        if last != nil { try db.execute(sql: "DELETE FROM meta WHERE key='shrink'") }
       }
     }
     return false
+  }
+  func setPolicy(_ policy: StoragePolicy) throws {
+    try queue.write { try Self.set($0, "policy", policy) }
   }
 }
