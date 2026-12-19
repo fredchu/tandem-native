@@ -178,20 +178,21 @@ struct ItemList: View {
             .contentMargins(.vertical, insets, for: .scrollIndicators)
             .tapeBackground()
             .refreshable { await store.refresh() }
-            .keepsPosition(anchorKey, visible, proxy, top: insets.top, ids: group.sections.flatMap(\.items).map(\.id))
+            .keepsPosition(anchorKey, visible, proxy, top: insets.top, sections: group.sections.map { $0.items.map(\.id) })
         }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
 }
 
 extension View {
-    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double, ids: [String]) -> some View {
-        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top, ids: ids))
+    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double, sections: [[String]]) -> some View {
+        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top, sections: sections))
     }
 }
 
 private struct KeepsPosition: ViewModifier {
-    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double, ids: [String]
+    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double, sections: [[String]]
+    private var ids: [String] { sections.flatMap(\.self) }
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
@@ -222,9 +223,10 @@ private struct KeepsPosition: ViewModifier {
             .onChange(of: ids) { _, new in
                 let known = Set(new)
                 guard let want = finder.want.flatMap({ known.contains($0.id) ? $0 : nil }) ?? (finder.atTop ? nil : rows.anchor(in: known)) else { return }
-                proxy.scrollTo(want.id, anchor: .top)
                 finder.job?.cancel()
-                finder.job = Task { await hold(want) }
+                finder.hold(want, top: top, sections: sections)
+                proxy.scrollTo(want.id, anchor: .top)
+                finder.job = Task { await hold(want, scroll: false) }
             }
             .onScrollPhaseChange { old, phase in
                 if phase == .interacting { ready = true; finder.want = nil }
@@ -234,13 +236,14 @@ private struct KeepsPosition: ViewModifier {
 
     // SwiftUI 的清單只能對到最上面，差的幾點自己補。
     // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
-    private func hold(_ want: ScrollAnchor) async {
+    private func hold(_ want: ScrollAnchor, scroll: Bool = true) async {
         finder.want = want
         var found = false
         for n in 0 ..< 8 {
-            if n == 0 || rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
+            if n == 0 ? scroll : rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
             try? await Task.sleep(for: .milliseconds(16))
             if Task.isCancelled { return }
+            finder.holding = nil // 換下面量實際位置來微調，兩邊不可以互相改
             guard let f = rows.frames[want.id], let view = finder.scrollView else { continue }
             if view.isTracking { break }
             found = true
@@ -255,6 +258,27 @@ private final class ScrollFinder {
     weak var probe: UIView?
     var want: ScrollAnchor? // 正要對回去的位置
     var job: Task<Void, Never>?
+    var holding: NSKeyValueObservation?
+
+    // 系統捲過去的位置沒算上方讓出來的空間，要等下一張畫面才量得到差多少，就會閃一下。
+    // 所以它一捲，馬上照那一列在版面裡的位置改成對的，同一張畫面就到位
+    func hold(_ want: ScrollAnchor, top: Double, sections: [[String]]) {
+        guard let s = sections.firstIndex(where: { $0.contains(want.id) }), let i = sections[s].firstIndex(of: want.id) else { return }
+        var mine = false
+        holding = scrollView?.observe(\.contentOffset) { view, _ in
+            MainActor.assumeIsolated {
+                // 版面還是舊資料時不可以用新的編號去問
+                guard !mine, !view.isTracking, let list = view as? UICollectionView, list.numberOfSections == sections.count else { return }
+                let extra = list.numberOfItems(inSection: s) - sections[s].count // 系統把區標題也算一列時是 1
+                guard extra == 0 || extra == 1, let row = list.layoutAttributesForItem(at: IndexPath(item: i + extra, section: s)) else { return }
+                let inset = list.adjustedContentInset
+                let y = row.frame.minY + list.convert(list.bounds.origin, to: nil).y - top - want.y
+                mine = true
+                list.contentOffset.y = max(-inset.top, min(y, list.contentSize.height + inset.bottom - list.bounds.height))
+                mine = false
+            }
+        }
+    }
 
     var atTop: Bool { scrollView.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true }
 

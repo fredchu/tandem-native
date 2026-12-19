@@ -55,6 +55,24 @@ nonisolated final class ListStaysTests: XCTestCase {
         XCTAssertEqual(y(r.no), r.y, accuracy: 2)
     }
 
+    // 眼睛正看著清單時來新文章。會不會閃要另外錄影量
+    @MainActor func testNewItemsWhileLooking() throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        launch(server)
+        scrollDown()
+        sleep(1)
+        guard let r = rows().first else { return XCTFail("沒有列") }
+        server.slow(3)
+        for n in [6, 9, 60, 0] {
+            server.grow(n)
+            XCUIDevice.shared.press(.home)
+            sleep(1)
+            app.activate()
+            sleep(7)
+            XCTAssertEqual(y(r.no), r.y, accuracy: 2, "多 \(n) 篇")
+        }
+    }
+
     // 停在最頂端的人要看到新文章
     @MainActor func testAtTopNewItemsShow() throws {
         let server = try FakeLibrary(); defer { server.stop() }

@@ -148,7 +148,7 @@ struct BookGrid: View {
         .contentMargins(.leading, insets.leading, for: .scrollContent)
         .contentMargins(.trailing, insets.trailing, for: .scrollContent)
         .background(palette.tape)
-        .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4, ids: group.sections.flatMap(\.items).map(\.id))
+        .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4, sections: group.sections.map { $0.items.map(\.id) })
         }
         .overlay { if group.count == 0 { EmptyGroup() } }
     }
