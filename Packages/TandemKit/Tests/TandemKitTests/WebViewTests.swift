@@ -605,8 +605,16 @@
           bad.append(item.id + " 打不開")
           continue
         }
-        await show(session)
+        window.isHidden = false
+        session.webView.frame = window.bounds
+        window.addSubview(session.webView)
+        // 最多等一分鐘，分清楚是慢還是真的開不了。
+        for _ in 0..<6000 where !session.isReady && session.failure == nil { try await Task.sleep(for: .milliseconds(10)) }
         slow.append(Date().timeIntervalSince(start))
+        guard session.isReady else {
+          bad.append("\(item.id) 一直沒出來 \(String(describing: session.failure))")
+          continue
+        }
         let length = await js(session, "return document.querySelector('.bk').innerText.length") as? Int ?? 0
         if length <= 50 || session.chapters.count != item.chapters { bad.append("\(item.id) 內文 \(length) 字") }
         session.webView.removeFromSuperview()
