@@ -42,12 +42,12 @@
       await wait { session.isReady || session.failure != nil }
       #expect(session.isReady && session.failure == nil)
     }
-    func wait(_ test: () async -> Bool) async {
+    func wait(_ place: SourceLocation = #_sourceLocation, _ test: () async -> Bool) async {
       for _ in 0..<1000 {
         if await test() { return }
         try? await Task.sleep(for: .milliseconds(10))
       }
-      Issue.record("等了十秒還沒發生")
+      Issue.record("等了十秒還沒發生", sourceLocation: place)
     }
     func js(_ session: ReaderSession, _ script: String) async -> Any? {
       do { return try await session.webView.callAsyncJavaScript(script, contentWorld: .page) } catch {
@@ -312,6 +312,184 @@
       await session.close()
     }
 
+    // ---------- 跟讀 ----------
+    static let spoken = [
+      "天剛亮，漁港的石階還留著昨夜的雨水。", "第一艘小船靠岸，船尾拖著一串銀色的水花。", "穿著藍雨衣的阿姨，提著兩個空竹籃走來。",
+      "燈塔旁的早餐店開始煎蛋，香味飄過了馬路。", "一隻花貓蹲在門口，耐心看著來往的人。", "遠處有人朝我揮手，原來是老同學。",
+    ]
+    // 兩章各三句，句子之間隔著沒有聲音的長段落，一個畫面只放得下一句。
+    func talking() async throws -> (LibraryStore, ReaderSession, FakePlayer) {
+      func page(_ from: Int) -> String {
+        (from..<from + 3).map { i in
+          "<p class='say'>\(Self.spoken[i])</p>" + String(repeating: "<p>（圖說）</p>", count: 14)
+        }.joined()
+      }
+      await server.set(spoken: Self.spoken, pages: ["/api/doc/a/0": page(0), "/api/doc/a/2": page(3)])
+      await server.set(books: ["a": 3])
+      await server.set(voiced: ["a"])
+      await server.set(ids: ["a"])
+      let fake = FakePlayer()
+      let s = f.store(player: fake)
+      s.fetch = { [server] in try await server.get($0) }
+      await s.refresh()
+      let session = try await s.openReader("a")
+      await wait { s.items[0].text == .complete }
+      await show(session)
+      return (s, session, fake)
+    }
+    // 畫面上看得到哪一句
+    func seen(_ session: ReaderSession) async -> String {
+      await js(session, "const h=document.querySelector('main').getBoundingClientRect();return [...document.querySelectorAll('p.say')].filter(p=>{const r=p.getBoundingClientRect();return r.bottom>h.top+8&&r.top<h.bottom-8}).map(p=>p.textContent).join('|')") as? String ?? ""
+    }
+    func lit(_ session: ReaderSession) async -> String {
+      await js(session, "const h=CSS.highlights.get('now'),t=document.querySelector('#now');return h&&!t.hidden?[...h].map(r=>r.toString()).join('|'):''") as? String ?? ""
+    }
+    @Test func followsTheVoiceAcrossChapters() async throws {
+      let (s, session, fake) = try await talking(), p = s.playback
+      #expect(await lit(session) == "")
+      p.play("a")
+      await wait { p.phase == .playing }
+      await wait { await lit(session).contains("漁港的石階") }
+      fake.run(11)
+      await wait { await seen(session).contains("第一艘小船") }
+      #expect(await lit(session).contains("第一艘小船"))
+      #expect(!session.isAway)
+      fake.run(20)
+      await wait { await seen(session).contains("燈塔旁") }
+      #expect(session.chapter == 2)
+      #expect(!session.isAway)
+      // 程式自己捲的不算閱讀，進度只有播放器寫的。
+      try await Task.sleep(for: .milliseconds(1200))
+      p.toggle()
+      #expect(s.records["a"]?.local?.sec == 31 && s.records["a"]?.local?.cue == 3)
+      #expect(await lit(session).contains("燈塔旁"))  // 暫停時記號還在
+      p.stop()
+      await wait { await lit(session) == "" }
+      await session.close()
+    }
+    @Test func scrollingAwayStopsFollowingUntilAsked() async throws {
+      let (s, session, fake) = try await talking(), p = s.playback
+      p.play("a")
+      await wait { p.phase == .playing }
+      await wait { await lit(session).contains("漁港的石階") }
+      try await Task.sleep(for: .milliseconds(1000))
+      await scroll(session, 5000)
+      await wait { session.isAway }
+      let place = await js(session, "return document.querySelector('main').scrollTop") as? Double
+      fake.run(11)
+      try await Task.sleep(for: .milliseconds(1800))
+      // 唸到下一句，不可以把畫面搶走。
+      #expect(await js(session, "return document.querySelector('main').scrollTop") as? Double == place)
+      #expect(session.isAway)
+      #expect(s.records["a"]?.local?.sec ?? 0 < 12)  // 捲動沒有改到聲音的進度
+      session.backToSpeaking()
+      await wait { await seen(session).contains("第一艘小船") }
+      await wait { !session.isAway }
+      fake.run(10)
+      await wait { await seen(session).contains("穿著藍雨衣") }
+      await session.close()
+    }
+    // 只撥了一點點，那句還看得到：手停了接著跟。
+    @Test func nudgingKeepsFollowing() async throws {
+      let (s, session, fake) = try await talking(), p = s.playback
+      p.play("a")
+      await wait { p.phase == .playing }
+      await wait { await lit(session).contains("漁港的石階") }
+      try await Task.sleep(for: .milliseconds(1000))
+      _ = await js(session, "document.querySelector('p.say').scrollIntoView();const h=document.querySelector('main');h.scrollTop=Math.max(0,h.scrollTop-40)+3")
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(!session.isAway)
+      fake.run(11)
+      await wait { await seen(session).contains("第一艘小船") }
+      #expect(!session.isAway)
+      await session.close()
+    }
+    // 跟讀到一半轉橫、放大字：還是停在正在唸的句子，也還在跟。
+    @Test func turningWhileFollowingKeepsTheSentence() async throws {
+      let (s, session, fake) = try await talking(), p = s.playback
+      p.play("a")
+      await wait { p.phase == .playing }
+      fake.run(21)
+      await wait { await seen(session).contains("穿著藍雨衣") }
+      try await Task.sleep(for: .milliseconds(1000))
+      session.webView.frame = CGRect(x: 0, y: 0, width: 700, height: 390)
+      try await Task.sleep(for: .milliseconds(600))
+      #expect(await seen(session).contains("穿著藍雨衣"))
+      #expect(!session.isAway)
+      var style = ReaderStyle()
+      style.fontSize = 28
+      session.apply(style)
+      try await Task.sleep(for: .milliseconds(600))
+      #expect(await seen(session).contains("穿著藍雨衣"))
+      #expect(!session.isAway)
+      fake.run(10)
+      await wait { await seen(session).contains("燈塔旁") }
+      #expect(session.chapter == 2)
+      await session.close()
+    }
+    // 使用者跳到別處：捲走了也要帶過去。
+    @Test func seekingBringsTheReaderAlong() async throws {
+      let (s, session, _) = try await talking(), p = s.playback
+      p.play("a")
+      await wait { p.phase == .playing }
+      await scroll(session, 5000)
+      await wait { session.isAway }
+      p.seek(55)
+      await wait { await seen(session).contains("遠處有人") }
+      #expect(session.chapter == 2)
+      await wait { !session.isAway }
+      await session.close()
+    }
+    // 正在播時打開全文：停在正在唸的句子。
+    @Test func openingWhilePlayingLandsOnTheSentence() async throws {
+      let (s, first, fake) = try await talking(), p = s.playback
+      await first.close()
+      p.play("a")
+      await wait { p.phase == .playing }
+      fake.run(45)
+      #expect(p.cue(at: p.elapsed)?.id == 4)
+      let session = try await s.openReader("a")
+      await show(session)
+      await wait { await seen(session).contains("一隻花貓") }
+      #expect(session.chapter == 2)
+      await wait { await lit(session).contains("一隻花貓") }
+      await session.close()
+    }
+    @Test func tappingASentenceTellsTheSecond() async throws {
+      let (s, session, _) = try await talking(), p = s.playback
+      var got = [Double](), blanks = 0
+      session.onPassage = { got.append($0) }
+      session.onTap = { if $0 == .blank { blanks += 1 } }
+      let tap = { (x: String, y: String) in
+        "const p=document.querySelectorAll('p.say')[1];p.scrollIntoView();const r=p.getBoundingClientRect();const x=\(x),y=\(y);document.elementFromPoint(x,y).dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:x,clientY:y}))"
+      }
+      _ = await js(session, tap("r.left+30", "r.top+8"))
+      await wait { !got.isEmpty }
+      #expect(got == [10] && blanks == 0)
+      _ = await js(session, tap("2", "r.top+8"))  // 邊緣空白：叫出上下列
+      await wait { blanks == 1 }
+      #expect(got == [10])
+      p.play("a", at: got[0])
+      await wait { await lit(session).contains("第一艘小船") }
+      await session.close()
+    }
+    // 暫停時讀到別處：聲音跟過去，按播放從那裡唸。
+    @Test func readingWhilePausedMovesTheVoice() async throws {
+      let (s, session, fake) = try await talking(), p = s.playback
+      p.play("a")
+      await wait { p.phase == .playing }
+      fake.run(2)
+      p.toggle()
+      await scroll(session, 5000)
+      await wait { p.elapsed == 20 }
+      #expect(p.phase == .paused && !session.isAway)
+      #expect(s.records["a"]?.local?.cue == 2)
+      let y = await js(session, "return document.querySelector('main').scrollTop") as? Double
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(await js(session, "return document.querySelector('main').scrollTop") as? Double == y)
+      await session.close()
+    }
+
     // 書只存了一部分：沒存的章不留白頁，說清楚，有網路再試就到。
     func halfBook() async throws -> (LibraryStore, ReaderSession) {
       await server.set(books: ["a": 6])
@@ -383,7 +561,7 @@
       await wait { await notice(session).contains("正在抓這一章") }
       await server.release()
       await wait { session.chapter == 5 }
-      #expect(await notice(session) == "" && session.conflict == nil)
+      await wait { await notice(session) == "" && session.conflict == nil }
       await session.close()
     }
     @Test func brokenChapterSaysItCannotOpen() async throws {

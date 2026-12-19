@@ -119,6 +119,7 @@ public final class PlaybackController {
   @ObservationIgnored private var job = 0  // 換一項或重新開檔就加一，舊工作回來時作廢
   @ObservationIgnored private var sampled = (sec: 0.0, at: Date.distantPast)
   @ObservationIgnored private var pushed = Date.distantPast
+  @ObservationIgnored private var told: (cue: Int?, playing: Bool) = (nil, false)
   @ObservationIgnored private var sleepEnd: Double?
   @ObservationIgnored private var sleeper: Task<Void, Never>?
   @ObservationIgnored private var watchdog: Task<Void, Never>?
@@ -144,6 +145,8 @@ public final class PlaybackController {
     trouble = nil
     want = nil
     sound = nil
+    if let itemID { store?.readers[itemID]?.session?.speak(nil, playing: false, force: false) }
+    told = (nil, false)
     sleep = nil
     conflict = nil
     (lines, chapters, cues, chapterIndex) = ([], [], [], nil)
@@ -314,6 +317,7 @@ public final class PlaybackController {
     }
     if sleep == .chapterEnd { armSleep() }
     tellSystem()
+    if reason == .user { tellReader(force: true) }
   }
   private func move(to seconds: Double) {
     let t = max(0, duration > 0 ? min(seconds, duration) : seconds)
@@ -324,6 +328,7 @@ public final class PlaybackController {
       cues = now.map(cues(in:)) ?? []
       tellSystem()
     }
+    tellReader()
   }
   private func advance() {
     guard opened, core.settled, !core.ended, player.control == .playing else { return }
@@ -432,6 +437,22 @@ public final class PlaybackController {
     if next != conflict { conflict = next }
   }
 
+  // ---------- 跟讀 ----------
+  // 閱讀畫面開著同一項時，告訴它唸到哪一句。句子或播放狀態變了才說。
+  func tellReader(force: Bool = false, again: Bool = false) {
+    guard let itemID, let session = store?.readers[itemID]?.session, !lines.isEmpty else { return }
+    let now = (cue: cue(at: elapsed)?.id, playing: isPlaying)
+    guard force || again || now != told else { return }
+    told = now
+    session.speak(now.cue, playing: now.playing, force: force)
+  }
+  func place(in id: String) -> Position? {
+    guard owns(id), let cue = cue(at: elapsed) else { return nil }
+    var p = Position(ch: cue.chapter, at: Int64(Date().timeIntervalSince1970 * 1000))
+    (p.cue, p.sec, p.all) = (cue.id, elapsed, duration > 0 ? min(1, elapsed / duration) : nil)
+    return p
+  }
+
   // ---------- 重開 App ----------
   private func remember() {
     guard let queue = store?.disk?.queue else { return }
@@ -463,6 +484,7 @@ public final class PlaybackController {
       else if !opened || !core.settled || player.control == .waitingToPlayAtSpecifiedRate { .preparing }
       else { player.control == .playing ? .playing : .paused }
     if next != phase { phase = next }
+    tellReader()
     if next != .preparing {
       watchdog?.cancel()
       watchdog = nil

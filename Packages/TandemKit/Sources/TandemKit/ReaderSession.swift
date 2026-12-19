@@ -16,6 +16,10 @@ public final class ReaderSession {
   public private(set) var isReady = false
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
+  /// 正在唸的句子不在畫面上，也沒有在跟。這時放「回到正在唸的地方」。
+  public private(set) var isAway = false
+  /// 輕點了有聲音的段落，帶那一句的開始秒數。放「從這段開始唸」，按了就叫 `playback.play(id, at:)`。
+  public var onPassage: (@MainActor (Double) -> Void)?
   public var onTap: (@MainActor (ReaderTap) -> Void)?
   public var onScroll: (@MainActor (ReaderScroll) -> Void)?
 
@@ -59,6 +63,7 @@ public final class ReaderSession {
     let remote = row.entry.progress
     let full = book.detail.progress?.at == remote?.at ? book.detail.progress : nil
     position = complete(row.local ?? (remote?.off == nil ? full ?? remote : remote))
+    if let here = store.playback.place(in: item.id) { position = here }  // 正在播：直接開在正在唸的句子
     chapter = min(max(0, position?.ch ?? 0), max(0, chapters.count - 1))
     show(overall: position?.all ?? 0)
     refresh(row)
@@ -87,6 +92,14 @@ public final class ReaderSession {
   public func go(chapter: Int, anchor: String? = nil) {
     guard chapters.indices.contains(chapter) else { return }
     call("await reader.jump(n, null, anchor)", ["n": chapter, "anchor": anchor ?? NSNull()])
+  }
+
+  /// 捲回正在唸的句子，接著跟。
+  public func backToSpeaking() { call("await reader.back()", [:]) }
+  // 聲音唸到第幾句。force：使用者剛跳到那裡，一定要帶他過去。
+  func speak(_ cue: Int?, playing: Bool, force: Bool) {
+    guard isReady else { return }
+    call("await reader.listen(cue, playing, force)", ["cue": cue ?? -1, "playing": playing, "force": force])
   }
 
   public func resolve(_ choice: ConflictChoice) {
@@ -164,6 +177,7 @@ public final class ReaderSession {
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
         isReady = true
+        store?.playback.tellReader(again: true)
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {
@@ -200,6 +214,8 @@ public final class ReaderSession {
     case "bottom": moved = true; onScroll?(.bottom)
     default: break
     }
+    if let away = message["away"] as? Bool { isAway = away }
+    if let seconds = message["passage"] as? Double { onPassage?(seconds) }
     if message["blank"] != nil { onTap?(.blank) }
     if let link = (message["link"] as? String).flatMap(URL.init(string:)) { onTap?(.link(link)) }
     if let image = (message["image"] as? String).flatMap(URL.init(string:)) {
@@ -252,7 +268,7 @@ public final class ReaderSession {
 
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
   func refine(_ p: Position) {
-    guard !moved, store?.records[id]?.local == nil, p != position else { return }
+    guard !moved, store?.records[id]?.local == nil, p != position, store?.playback.owns(id) != true else { return }
     if lacks(p.ch) {
       Task { if await bring(p.ch) == nil, !closed, !lacks(p.ch) { refine(p) } }
       return
