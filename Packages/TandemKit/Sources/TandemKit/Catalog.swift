@@ -43,6 +43,7 @@ struct Record: Codable, Sendable, Equatable {
   var successor: String?
   var bundle: Content?, opened: Date?
   struct SavedAudio: Codable, Sendable, Equatable { var path: String, name: String, bytes: Int64 }
+  var audioTransfer: AudioTransfer?
   var audio: SavedAudio?  // 完整存好的音檔；path 是伺服器上的網址，帶版本
   var need: Int64?  // 這篇的圖至少要多少空間；放不下時記著，免得每次同步都重抓
   var textRetry: Retry?, imageRetry: Retry?, sendRetry: Retry?  // 出過錯、還沒成功的
@@ -69,7 +70,7 @@ struct Record: Codable, Sendable, Equatable {
     v.hasConflict = conflict != nil
     v.text = text
     v.images = images
-    v.audio = audio == nil ? .none : .complete
+    v.audio = audioTransfer?.state ?? (audio == nil ? .none : .complete)
     return v
   }
 }

@@ -3,6 +3,11 @@ import TandemKit
 
 struct DisplaySettings: View {
     let item: LibraryItem
+    @Environment(\.palette) private var palette
+
+    private var rowBackground: some View {
+        palette.card.overlay(palette.ink.opacity(0.06))
+    }
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @State private var failed = false
@@ -10,11 +15,11 @@ struct DisplaySettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
-            ThemePickers()
-            Section("文字") {
-                Stepper(value: $settings.fontSize, in: 13 ... 30) { LabeledContent("字級") { Text("\(Int(settings.fontSize))").font(.numeral(17, relativeTo: .body)) } }
+            ThemePickers().listRowBackground(rowBackground)
+            Section {
+                Stepper(value: $settings.fontSize, in: 13 ... 30) { LabeledContent("字級") { Text("\(Int(settings.fontSize))").font(.numeral(17, relativeTo: .body)).foregroundStyle(palette.ink2) } }
                     .accessibilityValue("\(Int(settings.fontSize))").accessibilityIdentifier("字級")
-                Stepper(value: $settings.lineHeight, in: 1.4 ... 2.4, step: 0.05) { LabeledContent("行距") { Text(settings.lineHeight, format: .number.precision(.fractionLength(2))).font(.numeral(17, relativeTo: .body)) } }
+                Stepper(value: $settings.lineHeight, in: 1.4 ... 2.4, step: 0.05) { LabeledContent("行距") { Text(settings.lineHeight, format: .number.precision(.fractionLength(2))).font(.numeral(17, relativeTo: .body)).foregroundStyle(palette.ink2) } }
                 Picker("字體", selection: $settings.typography.font) {
                     Text("黑體").tag("sans")
                     Text("明體").tag("serif")
@@ -26,8 +31,9 @@ struct DisplaySettings: View {
                     Text("靠左").tag("start")
                     Text("左右對齊").tag("justify")
                 }
-            }
-            Section("版面") {
+            } header: { Text("文字").foregroundStyle(palette.ink2) }
+            .listRowBackground(rowBackground)
+            Section {
                 Picker("閱讀方式", selection: $settings.typography.layout) {
                     Text("捲動").tag("scroll")
                     Text("單欄翻頁").tag("pages")
@@ -49,8 +55,10 @@ struct DisplaySettings: View {
                     do { try store.setS2T($0, for: item.id) }
                     catch { failed = true }
                 }))
-            }
+            } header: { Text("版面").foregroundStyle(palette.ink2) }
+            .listRowBackground(rowBackground)
         }
+        .foregroundStyle(palette.ink)
         .alert("設定沒存到手機", isPresented: $failed) { Button("知道了") {} }
     }
 }

@@ -9,6 +9,7 @@ public final class LibraryStore {
   public private(set) var status = SyncStatus()
   public let playback: PlaybackController
   @ObservationIgnored var records: [String: Record] = [:]
+  let audioJobs = AudioJobs()
   let annotations = Annotations()
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
@@ -17,6 +18,7 @@ public final class LibraryStore {
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var opening: Task<Void, Error>?
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
   @ObservationIgnored var flushing = false
   @ObservationIgnored private var flushAgain = false
@@ -111,6 +113,8 @@ public final class LibraryStore {
       else { return }
       try await reconcile(entries)
       await flush(alive: true)
+      retryDownloads()
+      await alignMarks()
       startFill()
     } catch {
       isLoaded = true
@@ -148,7 +152,15 @@ public final class LibraryStore {
   }
 
   // 先把書櫃放上畫面，檔案在不在等一下背景再查。
-  private func open() async throws {
+  // 系統喚醒與畫面出現可能同時來，只開一次，後到的等同一次。
+  func open() async throws {
+    if let opening { return try await opening.value }
+    let task = Task { try await load() }
+    opening = task
+    defer { opening = nil }
+    try await task.value
+  }
+  private func load() async throws {
     guard disk == nil, let root = env?.root else { return }
     let (db, rows) = try await Task.detached {
       let db = try Disk(root: root)
@@ -161,6 +173,7 @@ public final class LibraryStore {
     publish(rows)
     try moveMarks()
     isLoaded = true
+    restoreDownloads()
     playback.restore()
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
@@ -270,6 +283,7 @@ public final class LibraryStore {
       publish(rows.compactMap { next[$0] })
     }
     try moveMarks()
+    if !moves.isEmpty { resumeDownloads() }
     status.lastSuccess = now
     if !paused && deferred.isEmpty {
       for id in absent {
@@ -305,6 +319,7 @@ public final class LibraryStore {
       for id in moves[e.id] ?? [] {
         guard var old = next[id] else { continue }
         row.pinned = row.pinned || old.pinned
+        row.inheritAudio(from: &old)
         row.firstSeen = min(row.firstSeen, old.firstSeen)
         row.opened = max(row.opened ?? .distantPast, old.opened ?? .distantPast)
         if row.opened == .distantPast { row.opened = nil }
@@ -401,6 +416,7 @@ public final class LibraryStore {
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
+    if on { startDownload(id) }
     if on, records[id]?.images != .complete || records[id]?.text != .complete {
       Task {
         if records[id]?.text != .complete { judgeSingle(await cache(id)) }
@@ -443,6 +459,7 @@ extension LibraryStore {
   }
   public func storageUsage() async -> StorageUsage {
     records.values.reduce(into: StorageUsage()) { total, row in
+      total.audio += row.audio?.bytes ?? 0
       guard let u = row.bundle?.usage else { return }
       total.text += u.text
       total.images += u.images
@@ -525,6 +542,7 @@ extension LibraryStore {
       }
       if let old = records[id]?.bundle, old.folder == content.folder {
         keep(id, old, content, later: later)
+        checkAudioVersion(id)
         return nil
       }
       update([id], later: later) {
@@ -534,6 +552,7 @@ extension LibraryStore {
         $0.images = content.imageState
         $0.textRetry = nil
       }
+      checkAudioVersion(id)
       if let old = row.bundle { discard(old.folder) }
       return nil
     } catch {
@@ -844,6 +863,7 @@ extension LibraryStore {
       if stopped { return }
       if let trouble = await flushSettings() { judge(trouble); return }
       if let trouble = await flushMarks() { judge(trouble); return }
+      await alignMarks()
     }
   }
   private func waitingToSend() -> [String] {

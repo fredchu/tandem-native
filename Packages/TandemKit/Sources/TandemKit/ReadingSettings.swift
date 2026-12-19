@@ -97,7 +97,7 @@ extension LibraryStore {
         failed = true
       } catch {
         let trouble = Trouble(error)
-        if trouble != .identity && trouble != .cancelled {
+        if ![.identity, .cancelled, .offline, .timeout].contains(trouble) {
           var next = annotations.settings
           next.retry.fail()
           do { try saveSettings(next) } catch { return .server }
