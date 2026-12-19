@@ -1,0 +1,261 @@
+:root {
+  /* 外框五色：磁帶深褐、三色條、J 卡白 */
+  --tape: #2a1c15;
+  --tape-2: #3a2a21;
+  --tape-line: #8e705d;
+  --tape-ink: #d8c9bd;
+  --tape-dim: #b3a194;
+  --red: #e4572e;
+  /* 白字壓在紅底上的按鍵用深一階的紅，對比才到 4.5:1（原紅只有 3.7:1） */
+  --red-key: #c8461f;
+  --yellow: #f2b705;
+  --blue: #1d5fa8;
+  --card: #ffffff;
+  --ink: #1a1a1a;
+  --ink-2: #4d4d4d;
+  --ink-3: #6e6e6e;
+  --rule: #e6e0db;
+  --now-bg: rgba(228, 87, 46, 0.16);
+  --mark-bg: rgba(242, 183, 5, 0.42);
+  --cond: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --sans: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', -apple-system, system-ui, sans-serif;
+  --fs: 17px;
+  --lh: 1.85;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --jump: cubic-bezier(0.34, 1.56, 0.64, 1);
+  color-scheme: light;
+}
+
+/* 主題：外框與內文卡一起換，三色條的分工不變 */
+:root {
+  --serif: 'Songti TC', 'Noto Serif TC', 'PMingLiU', serif;
+  --kai: 'LXGW WenKai TC', 'Kaiti TC', 'DFKai-SB', serif;
+  --pad: 22px;
+  --measure: 40em;
+}
+:root[data-theme='kraft'] {
+  --tape: #3b2a1e;
+  --tape-2: #4a3628;
+  --tape-line: #9d7f6a;
+  --card: #f3e9d2;
+  --ink: #2b2118;
+  --ink-2: #554536;
+  --ink-3: #6f5d4c;
+  --rule: #dccdae;
+  --now-bg: rgba(228, 87, 46, 0.2);
+}
+:root[data-theme='night'] {
+  --tape: #120c09;
+  --tape-2: #1f1611;
+  --tape-line: #7a604f;
+  --card: #1d1612;
+  --ink: #e9dfd5;
+  --ink-2: #c4b6a9;
+  --ink-3: #a39384;
+  --rule: #3a2e26;
+  --blue: #6aa2e6;
+  --now-bg: rgba(228, 87, 46, 0.3);
+  --mark-bg: rgba(242, 183, 5, 0.32);
+  color-scheme: dark;
+}
+:root[data-theme='ink'] {
+  --tape: #000;
+  --tape-2: #111;
+  --tape-line: #606060;
+  --card: #000;
+  --ink: #d6d6d6;
+  --ink-2: #b0b0b0;
+  --ink-3: #8f8f8f;
+  --rule: #2a2a2a;
+  --blue: #6aa2e6;
+  --now-bg: rgba(228, 87, 46, 0.34);
+  --mark-bg: rgba(242, 183, 5, 0.3);
+  color-scheme: dark;
+}
+:root[data-theme='navy'] {
+  --tape: #0c1624;
+  --tape-2: #15243a;
+  --tape-line: #4e6e9f;
+  --tape-ink: #d5deea;
+  --tape-dim: #a3b2c7;
+  --card: #132235;
+  --ink: #dfe7f0;
+  --ink-2: #b8c5d6;
+  --ink-3: #94a4ba;
+  --rule: #26384f;
+  --blue: #7fb2f0;
+  --now-bg: rgba(228, 87, 46, 0.3);
+  --mark-bg: rgba(242, 183, 5, 0.3);
+  color-scheme: dark;
+}
+  .card {
+    background: var(--card);
+    margin: 0 8px;
+    padding: 22px var(--pad) 40px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    position: relative;
+  }
+  .card > * {
+    max-width: var(--measure);
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .bk {
+    font-size: var(--fs);
+    line-height: var(--lh);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .bk p {
+    margin: 0 0 0.85em;
+  }
+  .bk img,
+  .bk svg,
+  .bk video {
+    max-width: 100%;
+    height: auto;
+  }
+  .bk h1,
+  .bk h2,
+  .bk h3 {
+    line-height: 1.35;
+    text-wrap: balance;
+    margin: 1.4em 0 0.6em;
+  }
+  .bk table {
+    border-collapse: collapse;
+    max-width: 100%;
+    display: block;
+    overflow-x: auto;
+  }
+  .bk pre {
+    white-space: pre-wrap;
+  }
+  .bk blockquote {
+    margin: 1em 0;
+    padding-left: 1em;
+    border-left: 1px solid var(--rule);
+    color: var(--ink-2);
+  }
+  /* 中英對照：英文段縮小變灰，讓中文為主 */
+  .deckapp[data-bi='both'] .bk .src {
+    color: var(--ink-3);
+    font-size: 0.86em;
+    line-height: 1.7;
+    margin-bottom: 0.3em;
+  }
+  .deckapp[data-bi='zh'] .bk .src {
+    display: none;
+  }
+  .deckapp[data-bi='en'] .bk .tgt {
+    display: none;
+  }
+  ::highlight(now) {
+    background-color: var(--now-bg);
+  }
+  ::highlight(mark) {
+    background-color: var(--mark-bg);
+  }
+  ::highlight(note) {
+    text-decoration: underline 2px var(--blue);
+    text-underline-offset: 0.3em;
+  }
+  .deckapp[data-flow='vrl'] .card {
+    overflow-x: auto;
+    overflow-y: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 22px;
+    scrollbar-width: thin;
+  }
+  .deckapp[data-flow='cols'] .card > *,
+  .deckapp[data-flow='vrl'] .card > * {
+    max-width: none;
+    margin-left: 0;
+    margin-right: 0;
+  }
+  .deckapp[data-flow='vrl'] .card {
+    /* Safari：旁邊任何文字一變（例如計數器），直排捲動區就被重設回開頭；隔離後就不會 */
+    contain: size layout;
+    writing-mode: vertical-rl;
+    flex-direction: row;
+    padding: 24px var(--pad);
+  }
+  .deckapp[data-flow='vrl'] .bk img {
+    max-height: 100%;
+    max-width: none;
+    width: auto;
+  }
+  .deckapp[data-vertical='on'] .bk,
+  .deckapp[data-vertical='on'] .bk * {
+    writing-mode: vertical-rl !important;
+  }
+  .deckapp[data-vertical='off'] .bk,
+  .deckapp[data-vertical='off'] .bk * {
+    writing-mode: horizontal-tb !important;
+  }
+
+  /* ---------- 使用者的文字設定蓋過書本樣式 ---------- */
+  .bk :is(p, li, blockquote, dd, dt) {
+    line-height: var(--lh) !important;
+  }
+  .deckapp[data-font='sans'] .bk :is(p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, em, strong, b, i, dd, dt) {
+    font-family: var(--sans) !important;
+  }
+  .deckapp[data-font='serif'] .bk :is(p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, em, strong, b, i, dd, dt) {
+    font-family: var(--serif) !important;
+  }
+  .deckapp[data-font='kai'] .bk :is(p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, em, strong, b, i, dd, dt) {
+    font-family: var(--kai) !important;
+  }
+  .deckapp[data-spacing='set'] .bk p {
+    margin-top: 0 !important;
+    margin-bottom: var(--pgap) !important;
+  }
+  .deckapp[data-indent='on'] .bk p {
+    text-indent: 2em !important;
+  }
+  .deckapp[data-indent='off'] .bk p {
+    text-indent: 0 !important;
+  }
+  /* 上下捲動不該能左右滑：備註小按鈕的點擊範圍會伸出內文右緣，把整頁撐寬幾點（表格、程式碼自己有橫向捲動） */
+  .deckapp[data-flow='y'] .card {
+    overflow-x: hidden;
+  }
+  /* 窄欄（手機）兩端對齊會把中文字距拉開：照書本時改靠左；雙欄與電子紙不受影響 */
+  .deckapp[data-flow='y'] .card,
+  .deckapp[data-flow='page'] .card {
+    container-type: inline-size;
+  }
+  @container (max-width: 34em) {
+    :root:not([data-eink='true']) .deckapp[data-align='book'] .bk :is(p, li, blockquote, dd) {
+      text-align: start !important;
+    }
+  }
+  .deckapp[data-align='justify'] .bk p {
+    text-align: justify !important;
+  }
+  .deckapp[data-align='start'] .bk p {
+    text-align: start !important;
+  }
+  /* 深色主題：書本常把字寫死成黑色，一律改成主題的字色 */
+  :root:is([data-theme='night'], [data-theme='ink'], [data-theme='navy']) .bk :is(p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, em, strong, b, i, dd, dt, section, figcaption) {
+    color: var(--ink) !important;
+    background-color: transparent !important;
+    border-color: var(--rule) !important;
+  }
+  :root:is([data-theme='night'], [data-theme='ink'], [data-theme='navy']) .bk a {
+    color: var(--blue) !important;
+  }
+  :root:is([data-theme='night'], [data-theme='ink'], [data-theme='navy']) .bk img {
+    filter: brightness(0.85);
+  }
+:root { --fs:17px; --lh:1.85; --pad:22px; --measure:36em; --sans:-apple-system,sans-serif }
+body { margin:0; background:var(--card); font-family:var(--sans) }
+.card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0 }
+.bk img.broken { display:block; min-height:44px; background:var(--rule) }
