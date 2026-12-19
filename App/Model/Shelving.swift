@@ -132,4 +132,23 @@ enum Shelving {
 extension LibraryItem {
     // 只有一章的文章不講章次
     var chapterLine: String? { chapters < 2 ? nil : progressChapter.map { "第\u{a0}\($0 + 1)\u{a0}章" } }
+    // 文字會自動存的；書要自己按「存到手機」或打開過才有
+    var autoText: Bool { kind != .epub || source == "Podcast" }
+
+    // 在手機裡是常態，不加記號
+    var mark: StateMarkKind? {
+        switch text {
+        case .complete: nil
+        case .queued, .partial: .saving
+        case .failed: .error
+        case .none: .idle
+        }
+    }
+    var progressWords: String? { progress.map { $0 >= 0.995 ? "讀完" : "讀到 \(Int(($0 * 100).rounded()))%" } }
+    var conflictWords: String? { hasConflict ? "另一台讀到別處" : nil }
+    var coverSpoken: String {
+        [title, author.isEmpty ? nil : author, progressWords, conflictWords, mark?.label].compactMap(\.self).joined(separator: "，")
+    }
+    // 文章文字本來就永遠留著，按下去只是改成「空間不夠時可以清」
+    var keepLabel: String { pinned ? "不用一直留著" : "存到手機" }
 }

@@ -29,10 +29,10 @@ struct HomeView: View {
             .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup() } }
             .navigationTitle("並讀")
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !store.status.line.isEmpty {
+                if !store.status.line(store.items).isEmpty {
                     HStack {
                         if store.status.link == .offline { StateMark(kind: .noNetwork).accessibilityHidden(true) }
-                        Text(store.status.line).fixedSize(horizontal: false, vertical: true)
+                        Text(store.status.line(store.items)).fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.footnote).foregroundStyle(palette.tapeInk)
                     .padding(.horizontal).padding(.vertical, 6)
@@ -62,15 +62,16 @@ struct HomeView: View {
 
 extension SyncStatus {
     // 標題底下那一行。平常不說話，只有還沒搬完或沒網路才出現
-    var line: String {
-        switch phase {
-        case let .texts(done, total) where total > 0: return "正在把書櫃搬進手機 \(done)／\(total)"
-        default: break
+    func line(_ items: [LibraryItem]) -> String {
+        if case .texts = phase {
+            let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
+            if done * 10 < auto.count * 9 { return "正在把書櫃搬進手機 \(done)／\(auto.count)" }
         }
         let when = lastSuccess.map { $0.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) }
         return switch link {
         case .offline: when.map { "沒網路，顯示 \($0) 的書櫃" } ?? "沒網路"
         case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale"
+        case .serverError: when.map { "伺服器有問題，顯示 \($0) 的書櫃" } ?? "伺服器有問題，等一下再試"
         default: ""
         }
     }
@@ -102,12 +103,7 @@ struct ResumeCard: View {
                 }
                 .padding(.top, 4)
                 layout {
-                    let state: StateMarkKind = switch item.text {
-                    case .complete: .saved
-                    case .partial, .queued: .saving
-                    case .failed: .error
-                    case .none: .idle
-                    }
+                    let state = item.mark ?? .saved
                     HStack {
                         StateMark(kind: state).accessibilityHidden(true)
                         Text(state.label)
@@ -163,10 +159,14 @@ private struct BookCell: View {
         VStack(alignment: .leading, spacing: 5) {
             Cover(item: item).aspectRatio(2 / 3, contentMode: .fit)
                 .overlay(alignment: .bottom) { if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).background(palette.tape) } }
-            Text(item.title).font(.footnote.weight(.semibold)).foregroundStyle(.white).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if let mark = item.mark { StateMark(kind: mark).foregroundStyle(palette.tapeDim) }
+                Text(item.title).font(.footnote.weight(.semibold)).foregroundStyle(.white).lineLimit(2)
+            }
             if !item.author.isEmpty { Text(item.author).font(.caption).foregroundStyle(palette.tapeDim).lineLimit(1) }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.coverSpoken)
     }
 }
 
@@ -270,11 +270,24 @@ extension View {
     func sheetStyle(_ p: Palette) -> some View { tint(p.tapeInk).preferredColorScheme(.dark) }
 }
 
+extension StoragePolicy.Images {
+    // 選單用的天數：0＝不自動，最大值＝全部
+    var choice: Int {
+        get { switch self { case .none: 0; case let .days(n): n; case .all: .max } }
+        set { self = newValue == 0 ? .none : newValue == .max ? .all : .days(newValue) }
+    }
+}
+
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
+    @State private var usage = StorageUsage()
+
+    private func policy<T>(_ key: WritableKeyPath<StoragePolicy, T>) -> Binding<T> {
+        Binding { store.policy[keyPath: key] } set: { var p = store.policy; p[keyPath: key] = $0; store.setPolicy(p) }
+    }
 
     var body: some View {
         @Bindable var settings = settings
@@ -290,14 +303,30 @@ struct SettingsView: View {
                         Picker("晚上用", selection: $settings.dark) { ForEach(ThemeID.allCases.filter(\.isDark)) { Text($0.name) } }
                     }
                 }
+                Section {
+                    Picker("自動存圖片", selection: policy(\.images.choice)) {
+                        Text("不自動").tag(0)
+                        Text("最近 7 天").tag(7)
+                        Text("最近 30 天").tag(30)
+                        Text("全部（約 7 GB）").tag(Int.max)
+                    }
+                    Picker("最多用", selection: policy(\.limitBytes)) {
+                        ForEach([1, 2, 5, 10, 20], id: \.self) { Text("\($0) GB").tag(Int64($0) * 1_000_000_000) }
+                    }
+                } header: { Text("空間") } footer: { Text("文章的文字一定會存，圖片只在 Wi-Fi 下抓。超過上限時，從最久沒打開的圖開始清；按過「存到手機」的不清。") }
                 Section("手機裡") {
-                    LabeledContent("文字存好了", value: "\(store.items.count { $0.text == .complete })／\(store.items.count)")
+                    let auto = store.items.filter(\.autoText)
+                    LabeledContent("文章存好了", value: "\(auto.count { $0.text == .complete })／\(auto.count)")
+                    LabeledContent("文字占", value: usage.text.formatted(.byteCount(style: .file)))
+                    LabeledContent("圖片占", value: usage.images.formatted(.byteCount(style: .file)))
+                    if usage.audio > 0 { LabeledContent("聲音占", value: usage.audio.formatted(.byteCount(style: .file))) }
                     LabeledContent("上次更新", value: store.status.lastSuccess?.formatted(.relative(presentation: .named)) ?? "還沒更新過")
                     LabeledContent("還沒送出的進度", value: "\(store.status.pendingWrites) 筆")
                     if store.status.deadWrites > 0 { LabeledContent("送不出去的", value: "\(store.status.deadWrites) 筆") }
                 }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }
             }
+            .task(id: store.items) { usage = await store.storageUsage() }
             .navigationTitle("設定")
             .toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }

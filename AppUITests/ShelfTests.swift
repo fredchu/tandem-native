@@ -13,7 +13,7 @@ nonisolated final class ShelfTests: XCTestCase {
         launch()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '繼續讀'")).firstMatch.waitForExistence(timeout: 5))
         app.buttons["設定"].tap()
-        XCTAssertTrue(app.staticTexts["文字存好了"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["文章存好了"].waitForExistence(timeout: 3))
     }
 
     @MainActor func testSearchMatchesAllWords() {

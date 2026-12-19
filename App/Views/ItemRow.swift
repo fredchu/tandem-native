@@ -13,8 +13,8 @@ struct ItemRow: View {
             layout {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
                 if !size.isAccessibilitySize { Spacer(minLength: 0) }
-                if item.hasConflict { Text("另一台讀到別處").font(.caption) }
-                if let mark { StateMark(kind: mark) }
+                if let c = item.conflictWords { Text(c).font(.caption) }
+                if let mark = item.mark { StateMark(kind: mark) }
             }
             .foregroundStyle(palette.tapeDim)
             Text(item.title)
@@ -31,22 +31,13 @@ struct ItemRow: View {
         .accessibilityLabel(spoken)
     }
 
-    private var mark: StateMarkKind? {
-        switch item.text {
-        case .complete: nil
-        case .queued, .partial: .saving
-        case .failed: .error
-        case .none: .idle
-        }
-    }
-
     private var metadata: [String] {
         var p: [String] = []
         if let d = item.published { p.append(d.prec == "year" ? "\(d.date) 年" : d.date.replacingOccurrences(of: "-", with: "/")) }
         if showsSource { p.append(item.source) }
         if let a = item.audioDuration { p.append("有聲 \(Duration.short(a))") }
         if item.bilingual { p.append("中英對照") }
-        if let x = item.progress { p.append(x >= 0.995 ? "讀完" : "讀到 \(Int((x * 100).rounded()))%") }
+        if let x = item.progressWords { p.append(x) }
         return p
     }
 
@@ -61,7 +52,7 @@ struct ItemRow: View {
         return text
     }
 
-    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + (item.hasConflict ? ["另一台讀到別處"] : []) + (mark.map { [$0.label] } ?? [])).joined(separator: "，") }
+    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + [item.conflictWords, item.mark?.label].compactMap(\.self)).joined(separator: "，") }
 }
 
 // 三張清單（文章、在讀、搜尋）共用的疏密
@@ -100,7 +91,7 @@ struct ItemMenu: View {
     let item: LibraryItem
     @Environment(LibraryStore.self) private var store
     var body: some View {
-        Button(item.pinned ? "從手機移除" : "存到手機", systemImage: item.pinned ? "iphone.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
+        Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
         Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id) }
         if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id) } }
     }
@@ -153,6 +144,7 @@ extension View {
 private struct KeepsPosition: ViewModifier {
     let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double
     @Environment(AppSettings.self) private var settings
+    @Environment(LibraryStore.self) private var store
     @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
     @State private var finder = ScrollFinder()
 
@@ -161,7 +153,8 @@ private struct KeepsPosition: ViewModifier {
             .background(FinderView(finder: finder))
             .onChange(of: top, initial: true) { rows.top = top }
             .task {
-                if let want = settings.anchor(key) {
+                if var want = settings.anchor(key) {
+                    want.id = store.currentID(for: want.id) // 原始檔改過就換了編號
                     // SwiftUI 的清單只能對到最上面，差的幾點自己補。
                     // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
                     for n in 0 ..< 8 {
@@ -235,6 +228,14 @@ extension View {
 
 struct EmptyGroup: View {
     @Environment(LibraryStore.self) private var store
+    private var why: String {
+        switch store.status.link {
+        case .offline: "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。"
+        case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+        case .serverError: "伺服器現在有問題，等一下再試。"
+        default: "正在把書櫃搬進手機。"
+        }
+    }
     var body: some View {
         if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
             VStack(alignment: .leading, spacing: 20) {
@@ -251,7 +252,7 @@ struct EmptyGroup: View {
             ContentUnavailableView {
                 Label("書櫃還是空的", systemImage: "books.vertical")
             } description: {
-                Text(store.status.link == .offline ? "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。" : "正在把書櫃搬進手機。")
+                Text(why)
             } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass) }
         } else {
             ContentUnavailableView("這裡目前沒有東西", systemImage: "tray", description: Text("如果開著「只看手機裡的」，關掉就會看到全部。"))

@@ -119,4 +119,37 @@ import Testing
         many.progressChapter = nil
         #expect(many.chapterLine == nil)
     }
+
+    // 「正在搬」只在第一次搬家時講；平常來一篇新文章、每週重新核對都不講
+    @Test func movingLineOnlyDuringFirstSync() {
+        func shelf(_ done: Int, of n: Int) -> [LibraryItem] {
+            var out = (0 ..< n).map { item("m\($0)", .md, "專欄") }
+            for i in 0 ..< done { out[i].text = .complete }
+            // 書本來就要手動存，不能算進分母，不然永遠到不了九成
+            return out + (0 ..< 50).map { item("e\($0)", .epub, "書庫") }
+        }
+        var s = SyncStatus()
+        s.phase = .texts(done: 0, total: 1)
+        s.link = .online
+        #expect(s.line(shelf(40, of: 100)) == "正在把書櫃搬進手機 40／100")
+        #expect(s.line(shelf(99, of: 100)) == "")
+        s.phase = .idle
+        #expect(s.line(shelf(40, of: 100)) == "")
+        s.link = .serverError
+        #expect(s.line([]).contains("伺服器"))
+    }
+
+    @Test func coverSpeaksStateAndProgress() {
+        var b = item("b", .epub, "書庫"); b.title = "論語"; b.author = "孔子弟子"; b.progress = 0.37
+        #expect(b.coverSpoken == "論語，孔子弟子，讀到 37%，還沒存到手機")
+        b.text = .complete; b.progress = nil
+        #expect(b.coverSpoken == "論語，孔子弟子")
+    }
+
+    @Test func keepLabelSaysWhatItDoes() {
+        var i = item("a", .md, "專欄")
+        #expect(i.keepLabel == "存到手機")
+        i.pinned = true
+        #expect(i.keepLabel == "不用一直留著")
+    }
 }
