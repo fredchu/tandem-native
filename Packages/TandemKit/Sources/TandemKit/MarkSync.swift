@@ -139,15 +139,16 @@ extension LibraryStore {
   func prepareMarks(_ id: String, _ book: ReaderSession.Book) {
     let convert = annotations.settings.values[id] ?? book.detail.settings?.s2t ?? book.detail.simplified ?? false
     annotations.conversions[id] = convert
+    Task { await fetchSetting(id) }
     if annotations.lists[id] == nil {
       do {
-        annotations.lists[id] = try savedMarks(id) ?? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData).good
+        let saved = try savedMarks(id)
+        annotations.lists[id] = saved ?? (try? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData))?.good ?? []
       } catch {
         return  // 保留未載入狀態，下次再讀
       }
     }
     Task { await refreshMarks(id, convert) }
-    Task { await fetchSetting(id) }
   }
 
   func refreshMarks(_ id: String, _ convert: Bool) async {
@@ -179,7 +180,7 @@ extension LibraryStore {
       try moveSetting(from: source, to: id)
       guard !annotations.moved.contains(source) else { continue }
       var queue = annotations.queue
-      let previous = try localMarks(source)
+      guard let previous = try? localMarks(source) else { continue }
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
@@ -190,7 +191,7 @@ extension LibraryStore {
         queue.failed[i].origin = queue.failed[i].origin ?? source
         queue.failed[i].mark.item = id
       }
-      var list = try localMarks(id)
+      guard var list = try? localMarks(id) else { continue }
       let known = Set(list.map(\.id))
       for var mark in previous where !known.contains(mark.id) {
         mark.item = id
@@ -222,8 +223,17 @@ extension LibraryStore {
 
   func flushMarks() async -> Trouble? {
     guard let env, env.allowsWrites, !annotations.queue.retry.waits else { return nil }
-    while let first = annotations.queue.pending.first, !Task.isCancelled {
-      do { _ = try savedMarks(first.mark.item) } catch { return .storage }
+    var skipped = Set<String>()
+    var index = 0
+    while index < annotations.queue.pending.count, !Task.isCancelled {
+      let first = annotations.queue.pending[index]
+      let id = first.mark.item
+      // 同一篇的後續操作也要等，避免編輯或刪除搶在新增之前送出。
+      guard !skipped.contains(id), (try? localMarks(id)) != nil else {
+        skipped.insert(id)
+        index += 1
+        continue
+      }
       var failed = false
       do {
         if let sendMark { try await sendMark(first) } else { try await first.send(env) }
@@ -239,9 +249,9 @@ extension LibraryStore {
         }
         return trouble
       }
-      // 等網路時可能又多了好幾筆，只移除已確認的第一筆。
+      // 等網路時新操作只會加在尾端，換版也不改順序。只移除剛送的那筆。
       var queue = annotations.queue
-      let done = queue.pending.removeFirst()
+      let done = queue.pending.remove(at: index)
       if failed { queue.failed.append(done) }
       queue.retry = Retry()
       do { try saveMarks(queue, done.mark.item) } catch { return .server }
