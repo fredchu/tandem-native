@@ -756,7 +756,7 @@ extension LibraryStore {
     hold(content.folder)
     defer { release(content.folder) }
     let result = await job.run(content)
-    update([id], later: later) {
+    let saved = update([id], later: later) {
       guard $0.bundle?.folder == content.folder else { return }
       // 等的時候可能有別人也補了東西，只加自己的。
       $0.bundle?.files.merge(result.files) { old, _ in old }
@@ -771,6 +771,11 @@ extension LibraryStore {
         $0.imageRetry = $0.imageRetry ?? Retry()
         $0.imageRetry?.fail()
       }
+    }
+    guard saved else {
+      let folder = env.root.appendingPathComponent(content.folder)
+      for file in result.files.values { try? FileManager.default.removeItem(at: folder.appendingPathComponent(file.name)) }
+      return .storage
     }
     return result.trouble
   }

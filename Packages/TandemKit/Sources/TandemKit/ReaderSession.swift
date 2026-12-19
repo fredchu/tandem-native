@@ -130,11 +130,9 @@ public final class ReaderSession {
       chapter = min(max(0, target.ch), max(0, chapters.count - 1))
       show(overall: target.all ?? 0)
       // 書目給的位置只到百分比，到了之後要把量到的字記下來。
-      if isReady {
-        call(
-          "await reader.jump(pos.ch, pos, null, mark)",
-          ["pos": json(target), "mark": remote.off == nil])
-      }
+      ask(
+        "await reader.jump(pos.ch, pos, null, mark)",
+        ["pos": json(target), "mark": remote.off == nil])
     }
     Task { await store.flush() }
   }

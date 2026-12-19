@@ -118,6 +118,7 @@ final class Playback {
         switch e {
         case .missing: "這一篇沒有聲音"
         case .unreadable: "音檔壞了，放不出來"
+        case .noSpace: "手機沒有空間了，聲音放不出來"
         case .notOnDevice:
             switch link {
             case .offline: "沒有網路，聲音也沒存在手機裡"

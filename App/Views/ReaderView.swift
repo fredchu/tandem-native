@@ -69,7 +69,7 @@ private struct ReaderPage: View {
             session = nil
             Task { await s.close() }
         }
-        .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice { failure = nil; attempt += 1 } }
+        .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice || failure == .noSpace { failure = nil; attempt += 1 } }
         .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
         .sheet(item: $draft) { MarkEditor(itemID: session?.item.id ?? id, draft: $0).environment(\.palette, palette) }
@@ -337,6 +337,9 @@ private struct ReaderProblem: View {
             case .notOnDevice:
                 if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
                 Button("再試一次", action: retry).buttonStyle(.glass)
+            case .noSpace:
+                Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
+                Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             case .missing:
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             case .unreadable:
@@ -350,6 +353,7 @@ private struct ReaderProblem: View {
     private var title: String {
         switch error {
         case .notOnDevice: "還沒存到手機"
+        case .noSpace: "手機沒有空間了"
         case .missing: "書櫃裡沒有這一篇了"
         case .unreadable: "內容讀不出來"
         }
@@ -363,6 +367,7 @@ private struct ReaderProblem: View {
             case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
             default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
             } }
+        case .noSpace: "這一篇存不進來。騰出一些空間再試一次。"
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
@@ -370,6 +375,7 @@ private struct ReaderProblem: View {
     private var icon: String {
         switch error {
         case .notOnDevice: "iphone.slash"
+        case .noSpace: "externaldrive.badge.exclamationmark"
         case .missing: "questionmark.folder"
         case .unreadable: "exclamationmark.triangle"
         }

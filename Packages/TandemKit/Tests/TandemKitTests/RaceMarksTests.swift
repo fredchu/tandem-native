@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 
 @testable import TandemKit
 
@@ -69,7 +70,8 @@ import Testing
   }
 
   // ---------- 同一批圖抓兩次 ----------
-  @Test func samePicturesAreFetchedOnce() async throws {
+  // 一篇有六張圖的文章，圖還沒抓
+  func pictured() async -> LibraryStore {
     let s = f.store()
     s.fetch = { @MainActor [box] path in
       switch path {
@@ -87,6 +89,10 @@ import Testing
     await s.refresh()
     await s.settle()
     #expect(box.asked == 0 && s.records["a"]?.text == .complete)
+    return s
+  }
+  @Test func samePicturesAreFetchedOnce() async throws {
+    let s = await pictured()
     async let one = s.pictures("a", room: .max)
     async let two = s.pictures("a", room: .max)
     async let three = s.pictures("a", room: .max)
@@ -95,6 +101,20 @@ import Testing
     let there = try FileManager.default.contentsOfDirectory(atPath: f.root.appendingPathComponent(bundle.folder).path)
     #expect(Set(there) == Set(bundle.files.values.map(\.name)))
     #expect(box.asked == 6 && s.records["a"]?.images == .complete)
+  }
+  // 圖抓到了卻登記不進資料庫：不可以說成功，也不可以留下沒人認得的檔案。
+  @Test func unsavedPicturesAreRemoved() async throws {
+    let s = await pictured()
+    let folder = f.root.appendingPathComponent(try #require(s.records["a"]?.bundle?.folder)).path
+    let before = try FileManager.default.contentsOfDirectory(atPath: folder).sorted()
+    try await s.disk?.queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA query_only=1") }
+    #expect(await s.pictures("a", room: .max) == .storage)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder).sorted() == before)
+    #expect(box.asked == 6 && s.records["a"]?.images != .complete)
+    // 騰出空間後再抓就好
+    try await s.disk?.queue.writeWithoutTransaction { try $0.execute(sql: "PRAGMA query_only=0") }
+    #expect(await s.pictures("a", room: .max) == nil)
+    #expect(s.records["a"]?.images == .complete)
   }
 
   // ---------- 舊的更新還沒結束，網路就回來了 ----------
@@ -210,6 +230,40 @@ extension WebViewTests {
     await wait { (await self.js(session, "return document.querySelector('article').textContent") as? String)?.contains("（圖說）") == true }
     try await Task.sleep(for: .milliseconds(300))
     #expect(session.chapter == 2)
+    await session.close()
+  }
+  // 內文正在開，就選了「跳過去」：開好後要停在另一台讀到的地方，不可以被原本的位置蓋掉。
+  @Test func choosingThereWhileOpening() async throws {
+    let (s, first, _) = try await talking()
+    await first.close()
+    let session = try await s.openReader("a")
+    // 頁面一載入就扣住第一章，開書一定停在半路。
+    session.webView.configuration.userContentController.addUserScript(
+      WKUserScript(
+        source: """
+          {const real=window.fetch
+          window.fetch=async p=>{
+            if(String(p).endsWith('/doc/a/0')&&!window.open1)await new Promise(done=>{window.letGo=()=>{window.open1=true;done()}})
+            return real(p)
+          }}
+          """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    window.isHidden = false
+    session.webView.frame = window.bounds
+    window.addSubview(session.webView)
+    await stuck(session)
+    #expect(!session.isReady)
+    s.update("a") {
+      $0.local = Position(ch: 0, frac: 0, all: 0, at: 100)
+      $0.conflict = Position(ch: 2, frac: 0, all: 0.7, at: 200)
+    }
+    session.resolve(.there)
+    #expect(session.conflict == nil)
+    await letGo(session)
+    await wait { session.isReady }
+    await wait { session.chapter == 2 }
+    await wait { await self.visible(session).contains("燈塔旁") }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(session.chapter == 2 && s.records["a"]?.local?.ch == 2)
     await session.close()
   }
   // 內文還沒好就按目錄或畫線：好了以後要到那裡。
