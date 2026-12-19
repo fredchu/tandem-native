@@ -1,5 +1,7 @@
 import Foundation
 import GRDB
+import Observation
+import Synchronization
 import Testing
 @testable import TandemKit
 
@@ -72,4 +74,63 @@ extension RecoveryTests {
   @Test func currentIDReturnsInputWhenUnknown() {
     #expect(f.store().currentID(for:"unknown") == "unknown")
   }
+}
+
+extension RecoveryTests {
+  @Test func realDemoLibraryDecodes() async throws {
+    guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init) else { return }
+    let url = URL(string:"http://127.0.0.1:\(port)/api/library")!
+    let (data,_) = try await URLSession.shared.data(from:url)
+    let catalog = try JSONDecoder().decode(Catalog.self,from:data)
+    #expect(catalog.items.count >= 30)
+    #expect(catalog.rejected.isEmpty)
+    #expect(catalog.items.contains { $0.kind == .epub && $0.audio != nil })
+    #expect(catalog.items.contains { $0.kind == .audio })
+  }
+  @Test func newerServerWinsAfterDelivery() async throws {
+    let s = f.store()
+    await s.refresh()
+    s.update("1") {
+      $0.local = Position(ch:0,all:0.2,at:100)
+      $0.entry.progress = Position(ch:0,all:0.8,at:200)
+    }
+    #expect(s.items.first?.progress == 0.8)
+  }
+  @Test func oneMissingDetailDoesNotBlockOthers() async {
+    let s = f.store()
+    await s.refresh()
+    await f.demo.set(Array(2...32))
+    s.fetch = { [demo=f.demo] path in
+      if path == "/api/item/31" { throw HTTPFailure(code:404) }
+      return try await demo.get(path)
+    }
+    await s.refresh()
+    #expect(s.items.contains { $0.id == "32" })
+  }
+  @Test func unchangedLibrarySkipsWrites() async throws {
+    let s = f.store()
+    await f.demo.set(Array(1...1539))
+    await s.refresh()
+    try await s.disk?.queue.write { db in
+      try db.execute(sql:"CREATE TEMP TRIGGER noRewrite BEFORE INSERT ON library BEGIN SELECT RAISE(ABORT,'書目不應重寫'); END")
+    }
+    let changed = Mutex(false)
+    _ = withObservationTracking { s.items } onChange: { changed.withLock { $0 = true } }
+    await s.refresh()
+    #expect(s.status.link == .online)
+    #expect(!changed.withLock { $0 })
+    let cold = f.store()
+    cold.fetch = { _ in throw URLError(.notConnectedToInternet) }
+    let start = Date()
+    await cold.refresh()
+    #expect(cold.items.count == 1539 && Date().timeIntervalSince(start) < 1)
+  }
+}
+
+@Test func stableShrinkNeedsSevenDays() throws {
+  let disk = try Disk(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+  let now = Date()
+  #expect(try disk.pausesRemoval(["1"],previous:3,now:now))
+  #expect(try disk.pausesRemoval(["1"],previous:3,now:now.addingTimeInterval(604799)))
+  #expect(try !disk.pausesRemoval(["1"],previous:3,now:now.addingTimeInterval(604800)))
 }

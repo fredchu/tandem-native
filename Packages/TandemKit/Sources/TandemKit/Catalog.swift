@@ -24,15 +24,15 @@ struct Catalog: Decodable {
     if rows.contains(where:{ $0.id == nil }) { throw HTTPFailure(code:422) }
   }
 }
-struct Entry: Codable, Sendable {
-  struct Audio: Codable { var duration: Double? }
+struct Entry: Codable, Sendable, Equatable {
+  struct Audio: Codable, Equatable { var duration: Double? }
   var id: String, kind: ItemKind, title: String, author: String?, source: String
   var added: Double, no: Int?, category: String?, published: PubDate?, pubSort: String?
   var audio: Audio?, bilingual: Bool?, imageBook: Bool?, simplified: Bool?, chapters: Int?
   var progress: Position?
 }
 
-struct Record: Codable, Sendable {
+struct Record: Codable, Sendable, Equatable {
   var entry: Entry
   var firstSeen: Date
   var visible = true, pinned = false
@@ -53,7 +53,7 @@ struct Record: Codable, Sendable {
     v.imageBook = e.imageBook ?? false
     v.simplified = e.simplified ?? false
     v.chapters = e.chapters ?? 1
-    let p = local ?? e.progress
+    let p = baseAt == nil && (e.progress?.at ?? 0) > (local?.at ?? 0) ? e.progress : local ?? e.progress
     v.progress = p?.all
     v.progressChapter = p?.ch
     v.progressAt = p.map { Date(timeIntervalSince1970: Double($0.at) / 1000) }
@@ -139,6 +139,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
     else { throw URLError(.badURL) }
     var request = URLRequest(
       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    // 第一階段只允許回送到本機示範環境，Fred 同意實機寫入後才可解除。
     if let body {
       guard env.allowsWrites, ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host) else {
         throw HTTPFailure(code: 405)
@@ -151,5 +152,27 @@ final class Transport: NSObject, URLSessionTaskDelegate {
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard code == 200 else { throw HTTPFailure(code: code) }
     return data
+  }
+}
+
+extension Disk {
+  struct Shrink: Codable { var ids:Set<String>; var since:Date }
+  func pausesRemoval(_ ids:Set<String>,previous:Int,now:Date) throws -> Bool {
+    let baseline:Int = try read("baseline") ?? previous
+    let last:Shrink? = try read("shrink")
+    if ids.count * 5 <= baseline * 4 {
+      if last?.ids != ids {
+        try queue.write { try Self.set($0,"shrink",Shrink(ids:ids,since:now)) }
+        return true
+      }
+      if let last, now.timeIntervalSince(last.since)<604800 { return true }
+    }
+    if last != nil || baseline != ids.count {
+      try queue.write { db in
+        try Self.set(db,"baseline",ids.count)
+        if last != nil { try db.execute(sql:"DELETE FROM meta WHERE key='shrink'") }
+      }
+    }
+    return false
   }
 }

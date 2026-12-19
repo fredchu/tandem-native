@@ -47,7 +47,8 @@ public final class LibraryStore {
         isLoaded = true
       }
       status.phase = .library
-      let catalog = try JSONDecoder().decode(Catalog.self, from: await fetch("/api/library"))
+      let data = try await fetch("/api/library")
+      let catalog = try await Task.detached { try JSONDecoder().decode(Catalog.self, from:data) }.value
       let entries = catalog.items + catalog.rejected.compactMap { records[$0]?.entry }
       status.link = catalog.rejected.isEmpty ? .online : .serverError
       guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
@@ -68,16 +69,32 @@ public final class LibraryStore {
     struct Detail: Decodable { var movedFrom: [String]? }
     let ids = Set(entries.map(\.id))
     let absent = Set(records.keys).subtracting(ids)
-    let baseline: Int = try disk?.read("baseline") ?? items.count
-    let paused = entries.count * 5 <= baseline * 4
-    if !paused { try await disk?.queue.write { try Disk.set($0, "baseline", entries.count) } }
+    guard let disk else { return }
+    let paused = try disk.pausesRemoval(ids,previous:items.count,now:Date())
     var moves = [String: [String]]()
+    var deferred = Set<String>()
     if !absent.isEmpty {
-      for e in entries where records[e.id] == nil {
-        let detail = try JSONDecoder().decode(Detail.self, from: await fetch("/api/item/" + e.id))
-        moves[e.id] = detail.movedFrom?.filter(absent.contains)
+      let fresh = entries.filter { records[$0.id] == nil }
+      let request = fetch
+      for offset in stride(from:0,to:fresh.count,by:4) {
+        await withTaskGroup(of:(String,[String]?).self) { group in
+          for e in fresh.dropFirst(offset).prefix(4) {
+            group.addTask {
+              do {
+                let detail = try JSONDecoder().decode(Detail.self,from:await request("/api/item/"+e.id))
+                return (e.id,detail.movedFrom ?? [])
+              } catch { return (e.id,nil) }
+            }
+          }
+          for await (id,old) in group {
+            if let old { moves[id] = old.filter(absent.contains) }
+            else { deferred.insert(id) }
+          }
+        }
       }
     }
+    let entries = entries.filter { !deferred.contains($0.id) }
+    guard !entries.isEmpty else { return }
     let now = Date()
     var next = records
     for id in absent { next[id]?.visible = false }
@@ -115,10 +132,25 @@ public final class LibraryStore {
       next[e.id] = row
     }
     let rows = (entries.map(\.id) + absent).compactMap { next[$0] }
-    try disk?.save(rows, at: now)
-    publish(rows)
+    let changed = rows.filter { records[$0.entry.id] != $0 }
+    let prior = records
+    try await Task.detached { try disk.save(changed,at:now) }.value
+    // 資料庫寫入期間可能剛好有人釘選或留下進度。
+    var concurrent = [Record]()
+    for (id,current) in records where prior[id] != current {
+      var merged = current
+      if let updated = next[id] {
+        merged.entry = updated.entry; merged.visible = updated.visible
+      }
+      next[id] = merged
+      concurrent.append(merged)
+    }
+    if !concurrent.isEmpty { try disk.save(concurrent) }
+    if !changed.isEmpty || items.map(\.id) != entries.map(\.id) {
+      publish(rows.compactMap { next[$0.entry.id] })
+    }
     status.lastSuccess = now
-    if !paused {
+    if !paused && deferred.isEmpty {
       for id in absent where records[id]?.baseAt == nil && records[id]?.pinned == false {
         if let folder = env?.root.appendingPathComponent("content/" + id),
           FileManager.default.fileExists(atPath: folder.path)
