@@ -32,7 +32,6 @@ public final class LibraryStore {
   @ObservationIgnored private let imageGate = Gate()
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
-  @ObservationIgnored var noNetwork = false  // 系統說完全沒有網路，例如飛航模式
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
@@ -58,14 +57,19 @@ public final class LibraryStore {
       path.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
           guard let self else { return }
-          self.wifi = Self.allowsPictures { path.usesInterfaceType($0) }
-          self.noNetwork = path.status == .unsatisfied
-          if path.status == .satisfied { await self.refresh() }
+          await self.networkChanged(
+            satisfied: path.status == .satisfied,
+            pictures: Self.allowsPictures { path.usesInterfaceType($0) })
         }
       }
       path.start(queue: DispatchQueue(label: "Tandem.Network"))
     }
     Task { await refresh() }
+  }
+  // 系統說的網路狀態只用來決定抓不抓圖、要不要在背景更新，不拿來擋使用者的動作。
+  func networkChanged(satisfied: Bool, pictures: Bool) async {
+    wifi = pictures
+    if satisfied { await refresh() }
   }
   // 圖只在 Wi-Fi 或有線網路抓，行動網路不抓。
   static func allowsPictures(_ uses: (NWInterface.InterfaceType) -> Bool) -> Bool {
@@ -180,11 +184,11 @@ public final class LibraryStore {
     case nil, .cancelled, .content: break
     }
   }
-  // 使用者自己點的：先前斷過線也真的試，最多等 patience。只有系統說完全沒網路才不試。
+  // 使用者自己點的：不管先前斷過線、系統說有沒有網路，都真的試，最多等 patience。
+  // 系統的判斷可能錯；真的沒網路時請求會馬上失敗，不必先擋。
   // 時間到只是不再等，抓的動作繼續，晚到的內容照樣存下。
   func attempt(_ work: @escaping @MainActor () async -> Trouble?) async -> Trouble? {
-    if noNetwork { return .offline }
-    return await withCheckedContinuation { (done: CheckedContinuation<Trouble?, Never>) in
+    await withCheckedContinuation { (done: CheckedContinuation<Trouble?, Never>) in
       var waiting = true
       func finish(_ trouble: Trouble?) {
         if waiting { waiting = false; done.resume(returning: trouble) }
@@ -378,9 +382,7 @@ public final class LibraryStore {
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
-    if on && !noNetwork
-      && (records[id]?.images != .complete || records[id]?.text != .complete)
-    {
+    if on, records[id]?.images != .complete || records[id]?.text != .complete {
       Task {
         if records[id]?.text != .complete { judgeSingle(await cache(id)) }
         if wifi { judgeSingle(await pictures(id, room: .max)) }

@@ -87,6 +87,7 @@ function absent(n:number,broken:boolean,again?:()=>void){
   const name='「'+(book.item.chapters[n]?.title||'第 '+(n+1)+' 章')+'」'
   say(broken?name+'的內容打不開。':name+'還沒存進手機，現在連不上。有網路時再試一次。',again)
 }
+const fetching=()=>say('正在抓這一章…',null,true)
 note.addEventListener('click',event=>{
   const button=(event.target as HTMLElement).closest('button')
   if(!button)return
@@ -98,7 +99,7 @@ async function openAt(n:number,pos:any){
   loading=true
   const mine=++turn
   say()
-  const slow=setTimeout(()=>{if(mine===turn)say('正在抓這一章…',null,true)},400)
+  const slow=setTimeout(()=>{if(mine===turn)fetching()},400)
   try{
     if(!await book.show(n)||!root.isConnected)return false
   }catch(error:any){
@@ -168,7 +169,7 @@ function apply(style:any){
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
   },
-  jump,apply,currentPos,absent,
+  jump,apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
     for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){
@@ -205,9 +206,17 @@ host.addEventListener('scroll',()=>{
 new ResizeObserver(()=>{
   const [w,h]=[host.clientWidth,host.clientHeight]
   if(loading||!measurable()||(w===size[0]&&h===size[1]))return
+  const taller=w===size[0]&&h>size[1]&&size[1]>0,before=previous
   // 橫排只有高度變（工具列收放）時文字不會重排，不必動
-  if(w===size[0]&&size[1]&&book.flow==='y'){size=[w,h];return}
-  restore()
+  if(w===size[0]&&size[1]&&book.flow==='y')size=[w,h]
+  else restore()
+  // 卡變高，剩下的一次全露出來：不會有捲動事件，在這裡補說到底了
+  if(!taller||before>=.999||book.frac<.999)return
+  previous=1
+  if(touched){
+    post({all:overall(1),scroll:'bottom'})
+    moved()
+  }else post({position:currentPos()}) // 沒捲過，只更新畫面上的數字，不算閱讀
 }).observe(host)
 host.addEventListener('load',()=>{if(!loading&&!touched)place(target)},true)
 host.addEventListener('click',event=>{

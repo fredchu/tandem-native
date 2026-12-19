@@ -93,6 +93,7 @@ public final class ReaderSession {
     guard let store, let remote = store.records[id]?.conflict else { return }
     if choice == .there, lacks(remote.ch) {
       // 那一章還沒存：抓到了才跳。抓不到就留著詢問，不動兩邊的進度。
+      call("reader.fetching()", [:])  // 馬上說在抓，不然等的時候像沒反應
       Task {
         let trouble = await bring(remote.ch)
         guard !closed else { return }

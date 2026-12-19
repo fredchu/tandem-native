@@ -399,20 +399,34 @@ import Testing
     await r.wait { s.items[0].text == .complete && s.items[0].images == .complete }
     #expect(s.items[0].text == .complete && s.items[0].images == .complete)
   }
-  @Test func noNetworkAnswersAtOnceWithoutAsking() async {
+  // 系統說沒網路，其實連得上：照樣要成功。
+  @Test func userActionsIgnoreWhatTheSystemSays() async throws {
     let s = await unsavedThenCut()
     await server.set(down: [])
-    await server.hold("/api/")
-    s.noNetwork = true
+    await s.networkChanged(satisfied: false, pictures: false)
+    let session = try await s.openReader("a")
+    #expect(session.chapters.count == 2)
+    await session.close()
+  }
+  @Test func pinningIgnoresWhatTheSystemSays() async {
+    let s = await unsavedThenCut()
+    await server.set(down: [])
+    await s.networkChanged(satisfied: false, pictures: false)
+    s.setPinned("a", true)
+    await r.wait { s.items[0].text == .complete }
+    #expect(s.items[0].text == .complete)
+  }
+  // 真的沒網路：請求馬上失敗，說明一秒內出來。
+  @Test func failingAtOnceExplainsAtOnce() async {
+    let s = await unsavedThenCut()
+    await s.networkChanged(satisfied: false, pictures: false)
     let start = ContinuousClock.now
     await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
     let took = ContinuousClock.now - start
-    print("耗時 系統說沒網路，說明出現：\(took)")
-    s.setPinned("a", true)
-    try? await Task.sleep(for: .milliseconds(100))
-    #expect(took < .milliseconds(500))
-    #expect(await server.take().isEmpty)
-    await server.release()
+    print("耗時 請求馬上失敗，說明出現：\(took)")
+    #expect(took < .seconds(1))
+    #expect(await server.take().contains { $0.contains("/item/a") })
+    #expect(!Transport.session.configuration.waitsForConnectivity)  // 不可以等有網路才送
   }
   // 伺服器一直不回話：時間到就說明，晚到的內容照樣收下。
   @Test func slowServerGivesUpWaiting() async throws {
