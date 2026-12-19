@@ -264,4 +264,84 @@ nonisolated final class PlayerTests: XCTestCase {
             XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 3), place)
         }
     }
+
+    // 跟讀：捲走會出現「回到正在唸的地方」，按了就回來；點一句可以從那裡開始唸
+    @MainActor func testFollowInReader() async throws {
+        try await openBook("港邊的一日")
+        let app = self.app
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日' AND label BEGINSWITH 'TND'")).firstMatch.tap()
+        let play = app.buttons["reader.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        // 還沒播就點第四句：先問，不會自己出聲
+        let line = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '竹籃'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        line.tap()
+        let here = app.buttons["reader.fromHere"]
+        XCTAssertTrue(here.waitForExistence(timeout: 3))
+        XCTAssertEqual(play.label, "播放")
+        shot("readerFromHere")
+        here.tap()
+        XCTAssertTrue(here.waitForNonExistence(timeout: 2))
+        for _ in 0 ..< 10 where play.label != "暫停" { usleep(300_000) }
+        XCTAssertEqual(play.label, "暫停")
+        sleep(2)
+        shot("readerFollowing")
+        app.buttons["reader.sound"].tap()
+        XCTAssertTrue(playKey.waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertGreaterThan(seconds, 8, "要從點的那一句開始，不是從頭")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "selected == true")).firstMatch.exists || app.buttons.matching(NSPredicate(format: "selected == true")).firstMatch.exists)
+    }
+
+    // 內文要長到捲得走才測得到，所以用最大的字
+    @MainActor func testScrollAwayInReader() async throws {
+        try await openBook("港邊的一日", ["-bigText"])
+        let app = self.app
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日' AND label BEGINSWITH 'TND'")).firstMatch.tap()
+        let play = app.buttons["reader.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        play.tap()
+        sleep(3)
+        app.webViews.firstMatch.swipeUp()
+        let back = app.buttons["reader.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        shot("readerAway")
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 3))
+    }
+
+    // 存音檔：看得到進度、可以取消；存好能移除，文字還在。要開慢速代理（PORT=18779 UPSTREAM=18772 CUT=0 PAUSE=700 Tools/demo/cut.mjs）
+    @MainActor func testDownloadRingCancelAndRemove() async throws {
+        let slow = "http://localhost:18779"
+        let up = try? await URLSession.shared.data(from: URL(string: slow + "/api/library")!)
+        try XCTSkipIf(up == nil, "慢速代理沒開")
+        continueAfterFailure = false
+        let app = self.app
+        app.launchArguments = ["-server", slow, "-fresh", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        app.tabBars.buttons["聽"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日' AND label BEGINSWITH 'TND'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        func pick(_ name: String) {
+            row.press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 4), name)
+            app.buttons[name].firstMatch.tap()
+        }
+        pick("存到手機")
+        let ring = app.buttons["row.download"].firstMatch
+        XCTAssertTrue(ring.waitForExistence(timeout: 10))
+        sleep(4)
+        shot("rowDownload")
+        ring.tap()
+        XCTAssertTrue(ring.waitForNonExistence(timeout: 3), "按一下要取消")
+        XCTAssertTrue(app.buttons["播放 港邊的一日"].firstMatch.waitForExistence(timeout: 2))
+        pick("存音檔到手機")
+        XCTAssertTrue(ring.waitForExistence(timeout: 5))
+        XCTAssertTrue(ring.waitForNonExistence(timeout: 90), "要存得完")
+        pick("移除音檔")
+        sleep(1)
+        row.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["存音檔到手機"].firstMatch.waitForExistence(timeout: 4), "移除後只少音檔，文字仍留著")
+        XCTAssertTrue(app.buttons["不用一直留著"].firstMatch.exists)
+    }
 }

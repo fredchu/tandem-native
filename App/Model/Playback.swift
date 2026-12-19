@@ -69,6 +69,11 @@ final class Playback {
         unstage()
         engine.play(item.id)
     }
+    func play(_ item: LibraryItem, at seconds: Double) {
+        scrub = nil; returnPoint = nil
+        unstage()
+        engine.play(item.id, at: seconds)
+    }
     func toggle() {
         unstage()
         engine.toggle()

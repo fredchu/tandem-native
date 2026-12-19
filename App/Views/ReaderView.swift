@@ -33,6 +33,7 @@ private struct ReaderPage: View {
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
+    @State private var passage: Double? // 剛點的那一句，從第幾秒開始
     @State private var panel: ReaderPanel.Tab?
     @State private var draft: MarkDraft?
     @State private var image: ZoomedImage?
@@ -98,9 +99,29 @@ private struct ReaderPage: View {
                 }
                 if session?.isReady != true { ProgressView().tint(palette.ink3) }
             }
+            .overlay(alignment: .bottom) { speaking.padding(.bottom, 12) }
         }
         .padding(.horizontal, 8)
         .ignoresSafeArea(edges: showsBars ? [] : .bottom)
+    }
+
+    // 點了有聲音的句子，或自己捲離正在唸的地方。一次只放一顆
+    @ViewBuilder private var speaking: some View {
+        Group {
+            if let passage {
+                Button("從這段開始唸", systemImage: "play.fill") {
+                    self.passage = nil
+                    if let item { playback.play(item, at: passage) }
+                }
+                .task(id: passage) { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.passage = nil } }
+                .accessibilityIdentifier("reader.fromHere")
+            } else if session?.isAway == true {
+                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                    .accessibilityIdentifier("reader.back")
+            }
+        }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+        .buttonStyle(.glassProminent).tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
     }
 
     private var style: ReaderStyle {
@@ -109,6 +130,9 @@ private struct ReaderPage: View {
         s.typography = settings.typography
         s.fontSize = settings.fontSize
         s.lineHeight = settings.lineHeight
+        #if DEBUG
+        if CommandLine.arguments.contains("-bigText") { s.fontSize = 44 } // 示範的文章很短，字放大才捲得動
+        #endif
         return s
     }
 
@@ -128,11 +152,12 @@ private struct ReaderPage: View {
                 if CommandLine.arguments.contains("-readerImage"), let url = ZoomedImage.sample() { image = ZoomedImage(url: url); return }
                 #endif
                 switch tap {
-                case .blank: setBars(!bars)
+                case .blank: passage = nil; setBars(!bars)
                 case let .image(url): image = ZoomedImage(url: url)
                 case let .link(url): openURL(url)
                 }
             }
+            s.onPassage = { passage = $0 }
             s.onScroll = { way in
                 switch way {
                 case .bottom: ended = true; setBars(true)

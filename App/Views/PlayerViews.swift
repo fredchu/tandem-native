@@ -155,17 +155,24 @@ struct NowPlaying: View {
                     if let chapterWords = chapterWords(item) { Text(" · " + chapterWords).fixedSize() } // 位置不夠時切來源名稱，章次要完整
                 }
                 .font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(1).accessibilityElement(children: .combine)
+                if let words = saving(item) { Text(words).font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(2).accessibilityIdentifier("player.saving") }
             }
             Spacer(minLength: 12)
             Menu {
                 Button("看全文", systemImage: "doc.text") { playback.fullText = item.id; dismiss() }
-                Button("存到手機", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true) }
+                if !item.pinned { Button("存到手機", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true) } }
+                AudioChoices(item: item)
             } label: {
                 Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).frame(width: 44, height: 44).contentShape(.circle)
             }
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("更多")
         }
+    }
+
+    private func saving(_ item: LibraryItem) -> String? {
+        if let done = store.downloads[item.id] { return "正在存音檔 \(Int(done * 100))%" }
+        return store.downloadFailures[item.id]
     }
 
     // 沒有聲音的章不列，所以總數看書，不看有幾章有聲音
@@ -397,14 +404,43 @@ private struct ChapterList: View {
     }
 }
 
+// 音檔：存、取消、再試、移除。一次只出現用得到的
+struct AudioChoices: View {
+    let item: LibraryItem
+    @Environment(LibraryStore.self) private var store
+    var body: some View {
+        if store.downloads[item.id] != nil {
+            Button("取消下載", systemImage: "xmark") { store.cancelDownload(item.id) }
+        } else if item.audio == .complete {
+            Button("移除音檔", systemImage: "trash", role: .destructive) { store.removeAudio(item.id) }
+        } else if store.downloadFailures[item.id] != nil {
+            Button("再存一次音檔", systemImage: "arrow.clockwise") { store.startDownload(item.id) }
+        } else if item.pinned {
+            Button("存音檔到手機", systemImage: "arrow.down.to.line") { store.startDownload(item.id) }
+        }
+    }
+}
+
 // MARK: 清單上的播放鍵
 
 struct RowPlay: View {
     let item: LibraryItem
     @Environment(Playback.self) private var playback
+    @Environment(LibraryStore.self) private var store
     @Environment(\.palette) private var palette
     var body: some View {
-        if item.audioDuration != nil {
+        if let done = store.downloads[item.id] {
+            Button { store.cancelDownload(item.id) } label: {
+                // iPhone 的圓形 ProgressView 只會轉圈，看不出進度；Gauge 才是系統的進度環
+                Gauge(value: done) {} currentValueLabel: { Image(systemName: "stop.fill") }
+                    .gaugeStyle(.accessoryCircularCapacity).scaleEffect(0.48)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .tint(palette.tapeInk)
+            .accessibilityLabel("正在存 \(item.title) 的音檔，按一下取消").accessibilityValue("\(Int(done * 100))%")
+            .accessibilityIdentifier("row.download")
+        } else if item.audioDuration != nil {
             let mine = playback.isCurrent(item.id)
             Button { mine ? playback.toggle() : playback.play(item) } label: {
                 Image(systemName: mine && playback.isPlaying ? "pause.fill" : "play.fill")
