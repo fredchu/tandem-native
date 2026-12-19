@@ -16,6 +16,8 @@ public final class ReaderSession {
   public private(set) var isReady = false
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
+  public var onSelection: (@MainActor (ReaderSelection, SelectionAction) -> Void)?
+  public var onMarkTap: (@MainActor (ReaderMark) -> Void)?
   /// 正在唸的句子不在畫面上，也沒有在跟。這時放「回到正在唸的地方」。
   public private(set) var isAway = false
   /// 輕點了有聲音的段落，帶那一句的開始秒數。放「從這段開始唸」，按了就叫 `playback.play(id, at:)`。
@@ -29,7 +31,7 @@ public final class ReaderSession {
     var itemData: Data, marksData: Data
     var content: Content
   }
-  @ObservationIgnored private var store: LibraryStore?
+  @ObservationIgnored var store: LibraryStore?
   @ObservationIgnored private var book: Book?
   @ObservationIgnored private var local: LocalReader?
   @ObservationIgnored private var style: ReaderStyle?
@@ -55,8 +57,10 @@ public final class ReaderSession {
       },
       webView: local.makeView())
     self.store = store
+    (webView as? MarkWebView)?.readerSession = self
     self.book = book
     self.local = local
+    store.prepareMarks(item.id, book)
     store.hold(book.content.folder)
     store.readers[item.id] = WeakReader(session: self)
     // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
@@ -166,10 +170,11 @@ public final class ReaderSession {
   private func begin() {
     guard let book else { return }
     var arguments: [String: Any] = [
-      "marks": object(book.marksData) ?? [], "pos": position.map(json) ?? NSNull(),
+      "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(),
     ]
-    arguments["item"] = object(book.itemData) ?? NSNull()
+    let conversion = store?.s2t(for: item.id) ?? item.simplified
+    arguments["item"] = readerItem(book.itemData, conversion)
     let sent = style
     Task {
       do {
@@ -177,7 +182,9 @@ public final class ReaderSession {
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
         isReady = true
+        paintMarks()
         store?.playback.tellReader(again: true)
+        if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {
@@ -188,6 +195,7 @@ public final class ReaderSession {
   }
 
   private func receive(_ message: [String: Any]) {
+    receiveMark(message)
     if let length = message["length"] as? Int { documentLength = length }
     if let value = message["position"] as? [String: Any],
       let data = try? JSONSerialization.data(withJSONObject: value),
@@ -304,11 +312,11 @@ public final class ReaderSession {
     }
   }
 
-  private func call(_ script: String, _ arguments: [String: Any]) {
+  func call(_ script: String, _ arguments: [String: Any]) {
     let view = webView
     Task { _ = try? await view.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page) }
   }
-  private func json(_ value: some Encodable) -> Any {
+  func json(_ value: some Encodable) -> Any {
     (try? JSONEncoder().encode(value)).flatMap(object) ?? NSNull()
   }
   private func object(_ data: Data) -> Any? { try? JSONSerialization.jsonObject(with: data) }

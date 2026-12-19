@@ -1,0 +1,6 @@
+// 複製成 Config/Local.xcconfig 再填自己的值。
+DEVELOPMENT_TEAM = ABCDE12345
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.tandemnative
+TANDEM_BASE_URL = https:/$()/tandem.example.com
+// 確認過才改成 YES；NO 的時候進度只存手機，不送伺服器。
+TANDEM_ALLOWS_WRITES = NO

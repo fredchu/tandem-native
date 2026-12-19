@@ -1,3 +1,5 @@
+import {typography} from './typography'
+import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
@@ -7,6 +9,8 @@ let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
+const layout=typography(host,()=>book,jump,openAt)
+const marksUI=annotations(()=>book,post)
 function overall(frac:number){
   const {item,ch}=book
   const sum=(chapters:Item['chapters'])=>chapters.reduce((a,c)=>a+(c.chars||0),0)
@@ -31,7 +35,7 @@ function applyFlow(){
   book.stopAnim()
   document.body.dataset.flow=book.flow='y'
   const vertical=[root,root.querySelector('p')||root].some(el=>getComputedStyle(el).writingMode.includes('vertical'))
-  document.body.dataset.flow=book.flow=vertical?'vrl':'y'
+  document.body.dataset.flow=book.flow=layout.flow(vertical)
   book.padCols()
   book.clip()
 }
@@ -162,7 +166,7 @@ function apply(style:any){
   html.dataset.theme=style.theme
   for(const [key,value] of Object.entries({fs:style.fontSize+'px',lh:String(style.lineHeight),top:style.topInset+'px',bottom:style.bottomInset+'px'}))
     html.style.setProperty('--'+key,value)
-  const next=style.fontSize+' '+style.lineHeight
+  const next=style.fontSize+' '+style.lineHeight+' '+layout.apply(style.typography)
   if(book&&!loading&&next!==look)restore()
   look=next
 }
@@ -176,7 +180,9 @@ function apply(style:any){
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
   },
-  jump,apply,currentPos,absent,fetching,...voice.api,
+  ...marksUI,...voice.api,
+  convert:layout.convert,
+  jump,apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
     for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){
@@ -231,6 +237,7 @@ host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep()
 host.addEventListener('click',event=>{
   event.preventDefault()
   if(loading||getSelection()?.isCollapsed===false)return
+  if(marksUI.tap(event))return
   const el=event.target as HTMLElement
   const img=el.closest('img'),link=el.closest('a')
   const href=link?.getAttribute('href')??''
@@ -238,6 +245,7 @@ host.addEventListener('click',event=>{
   else if(href.startsWith('#')&&href.length>1)void jump(book.ch,here(),href.slice(1))
   else if(img)post({image:img.src})
   else if(/^(https?|mailto):/i.test(href))post({link:href})
-  else if(!voice.tap(event))post({blank:true})
+  // 先後由協調者裁決：畫線 → 連結與圖片 → 翻頁的左右兩側 → 有聲音的句子 → 空白處
+  else if(!layout.tap(event)&&!voice.tap(event))post({blank:true})
 })
 host.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement)e.target.classList.add('broken')},true)

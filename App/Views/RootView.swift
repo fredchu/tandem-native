@@ -1,0 +1,70 @@
+import SwiftUI
+import TandemKit
+
+enum RootTab: Hashable { case home, articles, books, listen, search }
+
+struct RootView: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var calm
+    @Environment(Playback.self) private var playback
+    @Namespace private var player
+    // 「正在聽」開著沒有，一定要放在這裡。放進 Playback 的話，打開的瞬間整個 TabView 會重畫，
+    // 系統就找不到迷你播放器，變成從畫面正中間放大（iOS 26.3 實測）
+    @State private var opened: Playback.Origin?
+    @State private var tab = RootTab.home
+
+    #if DEBUG
+    @State private var testAlert = CommandLine.arguments.contains("-testAlert")
+    #endif
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("在讀", systemImage: "bookmark", value: .home) { HomeView().environment(\.isShownTab, tab == .home) }
+            Tab("文章", systemImage: "doc.text", value: .articles) { ShelfView(shelf: .articles, title: "文章").environment(\.isShownTab, tab == .articles) }
+            Tab("書", systemImage: "books.vertical", value: .books) { ShelfView(shelf: .books, title: "書").environment(\.isShownTab, tab == .books) }
+            Tab("聽", systemImage: "headphones", value: .listen) { ShelfView(shelf: .listen, title: "聽").environment(\.isShownTab, tab == .listen) }
+            Tab(value: .search, role: .search) { SearchView().environment(\.isShownTab, tab == .search) }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tint(palette.tapeInk)
+        .miniPlayer(playback, in: player)
+        .environment(\.playerSpace, player)
+        .environment(\.openPlayer) { opened = $0 }
+        #if DEBUG
+        .onAppear { if CommandLine.arguments.contains("-nowPlaying") { opened = .mini } }
+        #endif
+        .modifier(AsksSoundConflict(where: opened == nil))
+        .fullScreenCover(item: $opened) { from in
+            NowPlaying()
+                .presentationBackground(palette.tape) // 不然放大途中旁邊會露出黑底
+                .onChange(of: playback.itemID) { _, id in if id == nil { opened = nil } }
+                .grows(from: from, in: player, calm: calm)
+        }
+        #if DEBUG
+        .alert("外觀測試", isPresented: $testAlert) { Button("完成") {} }
+        #endif
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var playerSpace: Namespace.ID?
+    @Entry var openPlayer: (Playback.Origin) -> Void = { _ in } // 放大成「正在聽」
+    @Entry var isShownTab = false
+    @Entry var isShownPage = true // 左右滑的分頁裡，目前停在的那一頁
+}
+
+// 從「正在聽」或迷你播放器按「看全文」：在目前這個分頁推入閱讀畫面。已經開著同一篇就不再開
+struct OpensFullText: ViewModifier {
+    @Environment(Playback.self) private var playback
+    @Environment(\.isShownTab) private var shown
+    @State private var id: String?
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(item: $id) { ReaderView(id: $0) { _ in nil } }
+            .onChange(of: playback.fullText) { _, new in
+                guard shown, let new else { return }
+                playback.fullText = nil
+                if playback.reading != new { id = new }
+            }
+    }
+}

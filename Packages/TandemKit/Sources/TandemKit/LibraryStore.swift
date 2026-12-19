@@ -9,12 +9,18 @@ public final class LibraryStore {
   public private(set) var status = SyncStatus()
   public let playback: PlaybackController
   @ObservationIgnored var records: [String: Record] = [:]
+  let audioJobs = AudioJobs()
+  let annotations = Annotations()
+  @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
   @ObservationIgnored var fetch: @Sendable (String) async throws -> Data = { _ in
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var opening: Task<Void, Error>?
+  @ObservationIgnored private var reopener: Task<Void, Never>?
+  @ObservationIgnored private var reopenTries = 0
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
   @ObservationIgnored var flushing = false
   @ObservationIgnored private var flushAgain = false
@@ -109,9 +115,12 @@ public final class LibraryStore {
       else { return }
       try await reconcile(entries)
       await flush(alive: true)
+      retryDownloads()
+      await alignMarks()
       startFill()
     } catch {
       isLoaded = true
+      if disk == nil { reopenLater() }
       let trouble = Trouble(error)
       // 資料庫一開始就打不開：什麼都看不到，總要說有問題。
       if trouble == .content || disk == nil && trouble == .storage { status.link = .serverError } else { judge(trouble) }
@@ -146,18 +155,49 @@ public final class LibraryStore {
     }
   }
 
+  // 一個設定的內容壞掉就用預設值；資料庫讀不到則照樣算失敗。
+  private static func readable<T>(_ read: () throws -> T?) throws -> T? {
+    do { return try read() } catch is DecodingError { return nil }
+  }
+  // 開不了資料庫，例如手機剛開機還沒解鎖：過一下自己再試，間隔逐漸拉長到一分鐘。
+  private func reopenLater() {
+    guard reopener == nil else { return }
+    let wait = min(60, pow(2, Double(reopenTries)))
+    reopenTries += 1
+    reopener = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(wait))
+      self?.reopener = nil
+      await self?.refresh()
+    }
+  }
+
   // 先把書櫃放上畫面，檔案在不在等一下背景再查。
-  private func open() async throws {
+  // 系統喚醒與畫面出現可能同時來，只開一次，後到的等同一次。
+  func open() async throws {
+    if let opening { return try await opening.value }
+    let task = Task { try await load() }
+    opening = task
+    defer { opening = nil }
+    try await task.value
+  }
+  private func load() async throws {
     guard disk == nil, let root = env?.root else { return }
     let (db, rows) = try await Task.detached {
       let db = try Disk(root: root)
       return (db, try await db.load())
     }.value
+    // 全部讀到了才算開好。只開一半就當成開好，之後不會再讀，釘選和待送的看起來就不見了。
+    let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
+    let last: Date? = try Self.readable { try db.read("sync") }
+    try annotations.load(db)
     disk = db
-    policy = try db.read("policy") ?? policy
-    status.lastSuccess = try db.read("sync")
+    reopenTries = 0
+    policy = saved ?? policy
+    status.lastSuccess = last
     publish(rows)
+    try? moveMarks()  // 沒搬成，下次更新書目會再搬
     isLoaded = true
+    restoreDownloads()
     playback.restore()
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
@@ -266,6 +306,8 @@ public final class LibraryStore {
     if next != records || items.map(\.id) != entries.map(\.id) {
       publish(rows.compactMap { next[$0] })
     }
+    try moveMarks()
+    if !moves.isEmpty { resumeDownloads() }
     status.lastSuccess = now
     if !paused && deferred.isEmpty {
       for id in absent {
@@ -301,6 +343,7 @@ public final class LibraryStore {
       for id in moves[e.id] ?? [] {
         guard var old = next[id] else { continue }
         row.pinned = row.pinned || old.pinned
+        row.inheritAudio(from: &old)
         row.firstSeen = min(row.firstSeen, old.firstSeen)
         row.opened = max(row.opened ?? .distantPast, old.opened ?? .distantPast)
         if row.opened == .distantPast { row.opened = nil }
@@ -348,10 +391,10 @@ public final class LibraryStore {
     }
     return item
   }
-  private func counts() {
+  func counts() {
     var next = status
-    next.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
-    next.deadWrites = records.values.filter(\.dead).count
+    next.pendingWrites = annotations.pendingCount + records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    next.deadWrites = annotations.failedCount + records.values.filter(\.dead).count
     if next != status { status = next }
   }
   func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
@@ -397,6 +440,7 @@ public final class LibraryStore {
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
+    if on { startDownload(id) }
     if on, records[id]?.images != .complete || records[id]?.text != .complete {
       Task {
         if records[id]?.text != .complete { judgeSingle(await cache(id)) }
@@ -439,6 +483,7 @@ extension LibraryStore {
   }
   public func storageUsage() async -> StorageUsage {
     records.values.reduce(into: StorageUsage()) { total, row in
+      total.audio += row.audio?.bytes ?? 0
       guard let u = row.bundle?.usage else { return }
       total.text += u.text
       total.images += u.images
@@ -521,6 +566,7 @@ extension LibraryStore {
       }
       if let old = records[id]?.bundle, old.folder == content.folder {
         keep(id, old, content, later: later)
+        checkAudioVersion(id)
         return nil
       }
       update([id], later: later) {
@@ -530,6 +576,7 @@ extension LibraryStore {
         $0.images = content.imageState
         $0.textRetry = nil
       }
+      checkAudioVersion(id)
       if let old = row.bundle { discard(old.folder) }
       return nil
     } catch {
@@ -806,7 +853,7 @@ extension LibraryStore {
 
   // alive：剛剛才連上過伺服器，這時單筆失敗就是那一筆的問題。
   func flush(alive: Bool = false) async {
-    guard env?.allowsWrites == true else { return }
+    guard status.link != .unauthorized, env?.allowsWrites == true else { return }
     flushAgain = true
     guard !flushing else { return }
     flushing = true
@@ -838,6 +885,9 @@ extension LibraryStore {
         }
       }
       if stopped { return }
+      if let trouble = await flushSettings() { judge(trouble); return }
+      if let trouble = await flushMarks() { judge(trouble); return }
+      await alignMarks()
     }
   }
   private func waitingToSend() -> [String] {

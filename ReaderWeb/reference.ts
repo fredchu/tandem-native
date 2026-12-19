@@ -12,10 +12,11 @@ window.reader={
   item=value
   totalChars=item.chapters.reduce((s,c)=>s+c.chars,0)
   book=new Book(item,host,root,document.querySelector('#styles'))
-  if(item.simplified)book.s2t=await getS2T()
+  if(item.settings?.s2t??item.simplified)book.s2t=await getS2T()
   await book.loadCues()
   await openAt(0,null)
  },
+ selection(){return {ch:book.ch,...book.selectionMark()}},
  sample(f){
   book.frac=f
   updateFrac()
