@@ -107,7 +107,7 @@ public struct ReaderStyle: Equatable, Codable, Sendable { // 預設值照網頁�
 ## D 席任務
 
 ### D1 內容供應與示範環境
-- 產出：`Tools/demo/run.sh`（包裝 `~/dev/tandem-reader-ios/Tools/demo-server`，公版內容 ≥30 項，含 md、epub、直排 epub、audio、配對書、簡體、外站圖、壞檔）；`Tools/readonly-proxy.mjs`（GET／HEAD 轉給 `UPSTREAM`，其他方法回 405 並記錄）。
+- 產出：`Tools/demo/run.sh`（包裝 `~/dev/tandem-reader-ios/Tools/demo-server`，公版內容 ≥30 項，含 md、epub、直排 epub、audio、配對書、簡體、外站圖、壞檔）；`Tools/readonly-proxy.mjs`（只有 GET 轉給 `UPSTREAM`，其他方法回 405 並記錄）。
 - [ ] 測試：代理對 `PUT /api/progress/x` 回 405 且上游收到 0 個請求。
 - [ ] `Tools/demo/run.sh --check` 印出各種類數量，缺一種就非 0 結束。Commit。
 
@@ -136,6 +136,7 @@ public struct ReaderStyle: Equatable, Codable, Sendable { // 預設值照網頁�
 - 產出：`openReader`、`ReaderSession`、待送清單（進度）。
 - [ ] 測試 `offlineProgressSurvivesKillAndSendsOnce`。
 - [ ] 測試 `newerRemoteBecomesConflictNotOverwrite`：`baseAt`=100、本機寫 200、伺服器現為 150 且位置不同 → 不送 PUT，`hasConflict == true`。
+- [ ] 測試 `raceBetweenGetAndPutIsDetected`：伺服器只比時間戳，GET 與 PUT 之間另一台寫入會被蓋。PUT 成功後讀 `/api/progress/:id/history`，若有 `at` 大於 `baseAt` 且不是本機送的、位置又不同的紀錄 → `hasConflict == true`，`conflict` 帶那一筆。
 - [ ] 測試 `choosingHereSendsFreshTimestamp`、`unauthorizedHoldsQueue`（401、403）、`badRequestGoesToDeadList`（400、404）。
 - [ ] 測試 `allowsWritesFalseNeverSends`。
 - [ ] 測試 `closeWhileDetachedKeepsLastGoodPosition`：WebView 已離開畫面再 `close()` → 存的是最後量得到的位置，不是章末。Commit。
