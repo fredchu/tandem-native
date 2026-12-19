@@ -329,6 +329,7 @@ extension LibraryStore {
     let place = (known.local ?? known.entry.progress)?.ch ?? 0
     update(id) { $0.opened = .now }
     var fresh = false
+    var trouble: Trouble?
     var book = await load(id, root: env.root)
     if book == nil {
       // 檔案不在或壞了：有網路就立刻抓這一項，不排隊。
@@ -340,7 +341,8 @@ extension LibraryStore {
         }
       }
       guard records[id]?.visible == true else { throw .notOnDevice }
-      judgeSingle(await attempt { await self.cache(id, first: place) })
+      trouble = await attempt { await self.cache(id, first: place) }
+      judgeSingle(trouble)
       book = await load(id, root: env.root)
       fresh = true
     }
@@ -350,12 +352,12 @@ extension LibraryStore {
       if content.rest?.contains(n) == true {
         let trouble = await attempt { await self.chapter(id, n, urgent: true) }
         judgeSingle(trouble)
-        if trouble != nil { throw trouble == .content ? .unreadable : .notOnDevice }
+        if let trouble { throw trouble == .content ? .unreadable : notSaved(trouble, env.root) }
         book = await load(id, root: env.root)
       }
     }
     guard records[id] != nil, let book else {
-      throw records[id]?.text == .failed ? .unreadable : .notOnDevice
+      throw records[id]?.text == .failed ? .unreadable : notSaved(trouble, env.root)
     }
     askIfNewer(id)
     guard let row = records[id] else { throw .missing }
@@ -376,6 +378,11 @@ extension LibraryStore {
     return session
   }
 
+  // 存不進手機時再看剩多少空間：真的快沒了才說滿了，別的原因騰空間也沒用。
+  func notSaved(_ trouble: Trouble?, _ root: URL) -> ReaderError {
+    let free = try? root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    return trouble == .storage && (free ?? .max) < 50_000_000 ? .noSpace : .notOnDevice
+  }
   func load(_ id: String, root: URL) async -> ReaderSession.Book? {
     guard let content = records[id]?.bundle else { return nil }
     await pause?("load")
