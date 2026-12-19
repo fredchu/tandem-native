@@ -56,13 +56,17 @@ public final class LibraryStore {
       path.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
           guard let self else { return }
-          self.wifi = path.usesInterfaceType(.wifi)
+          self.wifi = Self.allowsPictures { path.usesInterfaceType($0) }
           if path.status == .satisfied { await self.refresh() }
         }
       }
       path.start(queue: DispatchQueue(label: "Tandem.Network"))
     }
     Task { await refresh() }
+  }
+  // 圖只在 Wi-Fi 或有線網路抓，行動網路不抓。
+  static func allowsPictures(_ uses: (NWInterface.InterfaceType) -> Bool) -> Bool {
+    uses(.wifi) || uses(.wiredEthernet)
   }
   public func refresh() async {
     guard !refreshing, env != nil else { return }

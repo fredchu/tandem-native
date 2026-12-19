@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 
 @testable import TandemKit
@@ -325,5 +326,13 @@ import Testing
     let s = r.store()
     await server.set(down: ["/api/"])
     #expect(await s.backgroundUpdate() == false)
+  }
+
+  @Test func picturesUseWifiOrWiredOnly() {
+    func allowed(_ types: NWInterface.InterfaceType...) -> Bool {
+      LibraryStore.allowsPictures { types.contains($0) }
+    }
+    #expect(allowed(.wifi) && allowed(.wiredEthernet))
+    #expect(!allowed(.cellular) && !allowed(.other) && !allowed())
   }
 }
