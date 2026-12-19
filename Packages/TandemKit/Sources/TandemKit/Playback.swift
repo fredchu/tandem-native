@@ -119,7 +119,8 @@ public final class PlaybackController {
   @ObservationIgnored private(set) var isLocal = false
   @ObservationIgnored private var want: Double?  // 還沒開檔時，使用者指定的秒數
   @ObservationIgnored private var job = 0  // 換一項或重新開檔就加一，舊工作回來時作廢
-  @ObservationIgnored private var sampled = (sec: 0.0, at: Date.distantPast)
+  @ObservationIgnored private var sampledSeconds = 0.0
+  @ObservationIgnored private var lastAttempt = Date.distantPast
   @ObservationIgnored private var pushed = Date.distantPast
   @ObservationIgnored private var told: (cue: Int?, playing: Bool) = (nil, false)
   @ObservationIgnored private var sleepEnd: Double?
@@ -236,7 +237,8 @@ public final class PlaybackController {
     want = nil
     opened = true
     move(to: keep?.t ?? t)
-    sampled = (elapsed, .now)
+    sampledSeconds = elapsed
+    lastAttempt = .now
     player.rate = rate
     player.volume = 1
     player.open(url)
@@ -314,10 +316,11 @@ public final class PlaybackController {
         if !finished, mine == job, opened, core.seeking == s { return lost(s) }
       }
       guard mine == job, case .settled(let done) = core.seekCompleted(s, finished: finished) else { return }
-      sampled.sec = elapsed
       if done.reason == .user {
         record()
         push()
+      } else {
+        sampledSeconds = elapsed
       }
       apply()
       showPhase()
@@ -362,7 +365,7 @@ public final class PlaybackController {
   private func advance() {
     guard opened, core.settled, !core.ended, player.control == .playing else { return }
     move(to: player.position)
-    if Date.now.timeIntervalSince(sampled.at) >= 10 {
+    if Date.now.timeIntervalSince(lastAttempt) >= 10 {
       sample()
       push(every: 20)
     }
@@ -427,11 +430,10 @@ public final class PlaybackController {
   // 這一項正在播：進度只由播放器寫，閱讀捲動不寫。
   func owns(_ id: String) -> Bool { itemID == id && isPlaying }
   private func sample() {
-    guard opened, core.settled, abs(elapsed - sampled.sec) > 0.5 else { return }
+    guard opened, core.settled, abs(elapsed - sampledSeconds) > 0.5 else { return }
     record()
   }
   private func record() {
-    sampled = (elapsed, .now)
     moveOn()
     guard let store, let id = itemID else { return }
     let here = store.records[id]?.local, cue = cue(at: elapsed)
@@ -440,7 +442,8 @@ public final class PlaybackController {
     p.sec = elapsed
     if duration > 0 { p.all = min(1, elapsed / duration) }
     if let cue, here?.cue == cue.id { (p.off, p.ctx, p.frac) = (here?.off, here?.ctx, here?.frac) }
-    store.read(id, p)
+    lastAttempt = .now
+    if store.read(id, p) { sampledSeconds = elapsed }
   }
   /// 手上這一項在伺服器換了新版：改認新的編號，畫面才找得到它。聲音照舊，不打斷。
   func moveOn() {

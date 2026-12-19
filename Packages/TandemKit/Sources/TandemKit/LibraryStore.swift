@@ -225,7 +225,7 @@ public final class LibraryStore {
     policy = saved ?? policy
     status.lastSuccess = last
     publish(rows)
-    try? moveMarks()  // 沒搬成，下次更新書目會再搬
+    try? moveMarks(skipUnreadable: true)  // 沒搬成，下次更新書目會再搬
     isLoaded = true
     restoreDownloads()
     playback.restore()
@@ -351,7 +351,7 @@ public final class LibraryStore {
       publish(rows.compactMap { next[$0] })
       playback.moveOn()
     }
-    try moveMarks()
+    try moveMarks(skipUnreadable: true)
     if !moves.isEmpty { resumeDownloads() }
     status.lastSuccess = now
     if !paused && deferred.isEmpty {

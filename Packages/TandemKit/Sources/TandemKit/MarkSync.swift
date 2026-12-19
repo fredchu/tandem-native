@@ -51,8 +51,19 @@ struct MarkQueue: Codable, Sendable {
 
 extension LibraryStore {
   public func marks(for id: String) -> [ReaderMark] {
+    // 只供畫面顯示，寫入一律用會傳回錯誤的讀取路徑。
+    (try? savedMarks(id)) ?? []
+  }
+
+  // nil 表示本機還沒有這筆資料，只有這時才能採用內文附的畫線。
+  private func savedMarks(_ id: String) throws -> [ReaderMark]? {
     if let list = annotations.lists[id] { return list }
-    return (try? disk?.read("marks/" + id)) ?? []
+    guard let disk else { throw ReaderError.unreadable }
+    return try disk.read("marks/" + id)
+  }
+
+  private func localMarks(_ id: String) throws -> [ReaderMark] {
+    try savedMarks(id) ?? []
   }
 
   @discardableResult
@@ -72,7 +83,7 @@ extension LibraryStore {
   }
 
   public func editMark(_ mark: ReaderMark, note: String?) throws {
-    guard var current = marks(for: mark.item).first(where: { $0.id == mark.id }) else {
+    guard var current = try localMarks(mark.item).first(where: { $0.id == mark.id }) else {
       throw ReaderError.missing
     }
     current.note = cleaned(note)
@@ -94,11 +105,11 @@ extension LibraryStore {
       op.mark.item = id
     }
     queue.pending.append(op)
-    func change(_ id: String, _ mark: ReaderMark) -> [ReaderMark] {
-      marks(for: id).filter { $0.id != mark.id } + (op.delete ? [] : [mark])
+    func change(_ id: String, _ mark: ReaderMark) throws -> [ReaderMark] {
+      try localMarks(id).filter { $0.id != mark.id } + (op.delete ? [] : [mark])
     }
     // 開著的是舊版內文：新版的清單存檔，畫面上的也一起改。
-    let open = id == shown.item ? nil : change(shown.item, shown)
+    let open = id == shown.item ? nil : try change(shown.item, shown)
     try saveMarks(queue, id, change(id, op.mark))
     if let open { show(shown.item, open) }
     if env?.allowsWrites == true { Task { await flush() } }
@@ -128,12 +139,16 @@ extension LibraryStore {
   func prepareMarks(_ id: String, _ book: ReaderSession.Book) {
     let convert = annotations.settings.values[id] ?? book.detail.settings?.s2t ?? book.detail.simplified ?? false
     annotations.conversions[id] = convert
+    Task { await fetchSetting(id) }
     if annotations.lists[id] == nil {
-      let saved: [ReaderMark]? = try? disk?.read("marks/" + id)
-      annotations.lists[id] = saved ?? (try? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData))?.good ?? []
+      do {
+        let saved = try savedMarks(id)
+        annotations.lists[id] = saved ?? (try? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData))?.good ?? []
+      } catch {
+        return  // 保留未載入狀態，下次再讀
+      }
     }
     Task { await refreshMarks(id, convert) }
-    Task { await fetchSetting(id) }
   }
 
   func refreshMarks(_ id: String, _ convert: Bool) async {
@@ -150,13 +165,13 @@ extension LibraryStore {
       list.removeAll { protected.contains($0.id) }
       // 看不懂的那幾條，手機裡有的就留著。連代號都沒有時分不出是哪條，這次一條都不拿掉。
       let known = Set(list.map(\.id)), puzzling = Set(rows.bad.compactMap { $0 }), all = rows.bad.contains(nil)
-      list += marks(for: id).filter { protected.contains($0.id) || !known.contains($0.id) && (all || puzzling.contains($0.id)) }
+      list += try localMarks(id).filter { protected.contains($0.id) || !known.contains($0.id) && (all || puzzling.contains($0.id)) }
       try saveMarks(queue, id, list)
     } catch { judgeSingle(Trouble(error)) }
   }
 
   // 由現有的換版鏈找到新編號。即使在書目提交後中斷，重開也會補搬。
-  func moveMarks() throws {
+  func moveMarks(skipUnreadable: Bool = false) throws {
     guard let disk else { return }
     for old in records.values where old.successor != nil {
       let source = old.entry.id
@@ -165,7 +180,11 @@ extension LibraryStore {
       try moveSetting(from: source, to: id)
       guard !annotations.moved.contains(source) else { continue }
       var queue = annotations.queue
-      let previous = marks(for: source)
+      let previous: [ReaderMark]
+      do { previous = try localMarks(source) } catch {
+        if skipUnreadable { continue }
+        throw error
+      }
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
@@ -176,12 +195,30 @@ extension LibraryStore {
         queue.failed[i].origin = queue.failed[i].origin ?? source
         queue.failed[i].mark.item = id
       }
-      var list = marks(for: id)
+      var list: [ReaderMark]
+      do { list = try localMarks(id) } catch {
+        if skipUnreadable { continue }
+        throw error
+      }
       let known = Set(list.map(\.id))
       for var mark in previous where !known.contains(mark.id) {
         mark.item = id
         list.append(mark)
       }
+      // 新版可能已先抓到舊備註。保留重新定位的座標，套用最後一次本機操作。
+      var latest = [String: MarkWrite]()
+      for op in queue.failed + queue.pending where op.mark.item == id {
+        latest[op.mark.id] = op
+      }
+      list = list.compactMap { mark in
+        guard let op = latest.removeValue(forKey: mark.id) else { return mark }
+        guard !op.delete else { return nil }
+        var aligned = mark
+        aligned.note = op.mark.note
+        aligned.updated = op.mark.updated
+        return aligned
+      }
+      list += latest.values.filter { !$0.delete }.map(\.mark)
       let moved = Self.ordered(list)
       try disk.queue.write { db in
         try Disk.set(db, "markQueue", queue)
@@ -208,7 +245,17 @@ extension LibraryStore {
 
   func flushMarks() async -> Trouble? {
     guard let env, env.allowsWrites, !annotations.queue.retry.waits else { return nil }
-    while let first = annotations.queue.pending.first, !Task.isCancelled {
+    var skipped = Set<String>()
+    var index = 0
+    while index < annotations.queue.pending.count, !Task.isCancelled {
+      let first = annotations.queue.pending[index]
+      let id = first.mark.item
+      // 同一篇的後續操作也要等，避免編輯或刪除搶在新增之前送出。
+      guard !skipped.contains(id), (try? localMarks(id)) != nil else {
+        skipped.insert(id)
+        index += 1
+        continue
+      }
       var failed = false
       do {
         if let sendMark { try await sendMark(first) } else { try await first.send(env) }
@@ -224,9 +271,9 @@ extension LibraryStore {
         }
         return trouble
       }
-      // 等網路時可能又多了好幾筆，只移除已確認的第一筆。
+      // 等網路時新操作只會加在尾端，換版也不改順序。只移除剛送的那筆。
       var queue = annotations.queue
-      let done = queue.pending.removeFirst()
+      let done = queue.pending.remove(at: index)
       if failed { queue.failed.append(done) }
       queue.retry = Retry()
       do { try saveMarks(queue, done.mark.item) } catch { return .server }
