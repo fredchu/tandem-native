@@ -25,7 +25,9 @@ public struct ReaderMark: Identifiable, Codable, Hashable, Sendable {
   public var note: String?
   public let color: String
   public var updated: Int64
-  public var unresolved: Bool { ch < 0 || start < 0 || end <= start }
+  // 僅本機保存，原始字位屬於哪一版。未核對前不允許跳到舊字位。
+  var alignmentSource: String?
+  public var unresolved: Bool { alignmentSource != nil || ch < 0 || start < 0 || end <= start }
 }
 extension ReaderMark {
   // 沒有位置的當作找不到位置；位置看不懂的整條算解不開。
@@ -39,6 +41,7 @@ extension ReaderMark {
     quote = c.maybe(String.self, .quote) ?? ""
     note = c.maybe(String.self, .note)
     color = c.maybe(String.self, .color) ?? "line"
+    alignmentSource = c.maybe(String.self, .alignmentSource)
     updated = c.whole(.updated) ?? 0
   }
 }

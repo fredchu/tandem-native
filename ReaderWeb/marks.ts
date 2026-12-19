@@ -1,6 +1,30 @@
 import type {Book, Mark} from './upstream/src/reader/engine'
 
+import {indexWords} from './upstream/shared/mark-index'
+
+type LocalMark=Mark & {alignmentSource?:string}
+
 export function annotations(current:()=>Book, post:(message:object)=>void){
+  let saved:LocalMark[]=[]
+  // 換章與重畫都要核對。舊字位只用來核對長度，不能直接拿來畫或判斷點擊。
+  function paint(){
+    const book=current(), text=book.ix?.T??''
+    const starts:Record<string,number>=Object.create(null)
+    let checking=false
+    book.marks=saved.flatMap(m=>{
+      if(!m.alignmentSource)return [m]
+      if(m.ch!==book.ch)return []
+      checking=true
+      const words=indexWords(m.quote)
+      if(!words || m.start<0 || words.length!==m.end-m.start)return []
+      const start=text.indexOf(words)
+      if(start<0 || start!==text.lastIndexOf(words))return []
+      starts[m.id]=start
+      return [{...m,start,end:start+words.length}]
+    })
+    if(checking)post({alignedChapter:book.ch,starts})
+    book.paintMarks()
+  }
   function selection(){
     const book=current(), range=book?.selectionMark()
     return range?{ch:book.ch,...range}:null
@@ -11,10 +35,10 @@ export function annotations(current:()=>Book, post:(message:object)=>void){
   document.addEventListener('selectionchange',()=>post({selection:selection()}))
   return {
     selection,markAt,
-    setMarks(marks:Mark[]){
-      const book=current()
-      book.marks=marks
-      book.paintMarks()
+    paint,
+    setMarks(marks:LocalMark[]){
+      saved=marks
+      paint()
     },
     tap(event:MouseEvent){
       const mark=markAt(event.clientX,event.clientY)

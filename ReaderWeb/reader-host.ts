@@ -128,7 +128,7 @@ async function openAt(n:number,pos:any){
   if(mine!==turn)return false
   applyFlow()
   book.resetScroll()
-  book.paintMarks()
+  marksUI.paint()
   length=book.ix?.T.length??0
   target=pos
   touched=false
@@ -188,7 +188,7 @@ function apply(style:any){
     if(style)apply(style)
     gone=-1
     book=new Book(item,host,root,document.querySelector('#styles')!,null,n=>n===gone?missing:`/api/doc/${item.id}/${n}`)
-    book.marks=marks
+    marksUI.setMarks(marks)
     if(item.settings?.s2t??item.simplified)book.s2t=await getS2T()
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})

@@ -121,7 +121,7 @@ struct MarksList: View {
                     dismiss()
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        if mark.unresolved { Text("找不到原文").foregroundStyle(palette.ink3).font(.caption) }
+                        if mark.unresolved { Text("原文位置待確認").foregroundStyle(palette.ink3).font(.caption) }
                         else if session.chapters.count > 1 {
                             Text("第 \(mark.ch + 1) 章").font(.caption).foregroundStyle(palette.blue)
                         }
@@ -161,7 +161,7 @@ struct MarksList: View {
 
     // 旁白看不到黃線和藍字，要說出哪段是原文、哪段是備註
     private func words(_ mark: ReaderMark) -> String {
-        var out = mark.unresolved ? ["找不到原文"] : session.chapters.count > 1 ? ["第 \(mark.ch + 1) 章"] : []
+        var out = mark.unresolved ? ["原文位置待確認"] : session.chapters.count > 1 ? ["第 \(mark.ch + 1) 章"] : []
         out.append("畫線：" + mark.quote)
         if let note = mark.note { out.append("備註：" + note) }
         return out.joined(separator: "，")

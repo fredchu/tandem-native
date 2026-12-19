@@ -154,3 +154,19 @@ test('字體檔晚到，翻頁的頁數、位置和遮罩還是對的',async t=>
   await p.evaluate(style=>reader.apply(style),style(1.85))
   assert.deepEqual(await see(),settled)
 })
+
+test('換版只標唯一吻合的原文，重複和消失的引文不畫',async t=>{
+  const p=await page(t,read('reader.js'))
+  const {items}=await (await fetch(base+'/api/library')).json()
+  const item=await (await fetch(base+'/api/item/'+items.find(i=>i.kind==='md').id)).json()
+  const actual=await p.evaluate(async item=>{
+    window.fetch=async()=>Response.json({html:'<p>插在前面</p><p>原文甲乙原文</p>'})
+    const marks=['甲乙','原文','消失'].map((quote,i)=>({id:String(i),ch:0,start:0,end:2,quote,alignmentSource:'舊版',note:'保留'}))
+    await reader.start(item,marks,null)
+    const text=()=>[...CSS.highlights.get('note')].map(r=>r.toString())
+    const initial=text()
+    reader.setMarks(marks)
+    return [initial,text()]
+  },item)
+  assert.deepEqual(actual,[['甲乙'],['甲乙']])
+})

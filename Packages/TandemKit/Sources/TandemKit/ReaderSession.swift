@@ -19,6 +19,7 @@ public final class ReaderSession {
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
   public var onSelection: (@MainActor (ReaderSelection, SelectionAction) -> Void)?
+  var placements = [String: Int]()
   public var onMarkTap: (@MainActor (ReaderMark) -> Void)?
   /// 正在唸的句子不在畫面上，也沒有在跟。這時放「回到正在唸的地方」。
   public private(set) var isAway = false
@@ -39,7 +40,7 @@ public final class ReaderSession {
   @ObservationIgnored private var style: ReaderStyle?
   @ObservationIgnored private var asked: (script: String, arguments: [String: Any])?
   @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
-  private struct FailedSave { let local: Position? }
+  private struct FailedSave { let local: Position?; let base: Int64 }
   @ObservationIgnored private var failedSave: FailedSave?
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
   @ObservationIgnored private var lastPush = Date.distantPast
@@ -204,7 +205,7 @@ public final class ReaderSession {
   private func begin() {
     guard let book else { return }
     var arguments: [String: Any] = [
-      "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
+      "marks": json(store?.marksForPage(item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(),
     ]
     let conversion = store?.s2t(for: item.id) ?? item.simplified
@@ -253,7 +254,7 @@ public final class ReaderSession {
       chapter = p.ch
       show(overall: p.all ?? 0)
       if message["user"] as? Bool == true {
-        failedSave = nil  // 使用者已經移到新位置
+        if failedSave?.local != store?.records[id]?.local { failedSave = nil }
         moved = true
         save()
         // 停下來就存本機；送出去最多二十秒一次，離開時再送一次。
@@ -308,15 +309,17 @@ public final class ReaderSession {
       moved = false  // 補存前已有其他寫入，保留後來的進度
       return
     }
-    failedSave = nil
     if store.playback.owns(id) {
+      failedSave = nil
       moved = false  // 播放器負責進度，暫停後也不要補寫這次捲動
       return
     }
-    guard store.read(id, position) else {
-      failedSave = FailedSave(local: local)
+    let base = failedSave?.base ?? store.records[id]?.entry.progress?.at ?? 0
+    guard store.read(id, position, observedAt: base) else {
+      failedSave = FailedSave(local: local, base: base)
       return
     }
+    failedSave = nil
     moved = false
     store.playback.follow(id, position)
   }
@@ -475,11 +478,15 @@ extension LibraryStore {
     update(id) { $0.conflict = there }
   }
   // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
-  @discardableResult func read(_ id: String, _ position: Position) -> Bool {
+  @discardableResult func read(_ id: String, _ position: Position, observedAt: Int64? = nil) -> Bool {
     guard disk != nil, records[id] != nil else { return false }
     return update(id) { row in
-      let base = row.baseAt ?? row.entry.progress?.at ?? 0
+      // 第一次存失敗後才看到的新進度，不能拿來授權覆寫。衝突和補存一起落盤。
+      let base = row.baseAt ?? observedAt ?? row.entry.progress?.at ?? 0
+      if let remote = row.entry.progress, remote.at > base, row.conflict == nil,
+        !remote.samePlace(position) { row.conflict = remote }
       row.baseAt = base
+      row.baseVerified = true
       row.local = position
       row.local?.at = max(position.at, base + 1)  // 另一台的時鐘可能比較快
       row.dead = false
