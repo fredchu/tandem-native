@@ -378,7 +378,8 @@ extension LibraryStore {
 
   func load(_ id: String, root: URL) async -> ReaderSession.Book? {
     guard let content = records[id]?.bundle else { return nil }
-    return await Task.detached {
+    await pause?("load")
+    let book: ReaderSession.Book? = await Task.detached {
       guard content.valid(root: root), let file = content.url("/api/item/" + id, root: root),
         let data = try? Data(contentsOf: file),
         let detail = try? JSONDecoder().decode(Detail.self, from: data)
@@ -388,6 +389,8 @@ extension LibraryStore {
       return .init(
         detail: detail, itemData: data, marksData: marks ?? Data("[]".utf8), content: content)
     }.value
+    // 讀的時候剛好換版或重新核對：舊檔可能已經刪了，改讀現在這一份。
+    return records[id]?.bundle == content ? book : await load(id, root: root)
   }
 
   // 另一台比較新就先問，不自動跳。

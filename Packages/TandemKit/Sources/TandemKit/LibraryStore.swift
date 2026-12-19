@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import Synchronization
 
 @MainActor @Observable
 public final class LibraryStore {
@@ -31,6 +32,7 @@ public final class LibraryStore {
   @ObservationIgnored private var unshown = Set<String>()  // 背景補好、還沒反映到畫面的
   @ObservationIgnored private var shower: Task<Void, Never>?
   @ObservationIgnored private var checker: Task<Void, Never>?
+  @ObservationIgnored private var touched: Touched?  // 正在整批寫書目時才有
   @ObservationIgnored private var reading = [String: Int]()  // 正在閱讀的檔案版本，不可刪
   @ObservationIgnored var readers = [String: WeakReader]()
   @ObservationIgnored private var monitor: NWPathMonitor?
@@ -41,6 +43,7 @@ public final class LibraryStore {
   @ObservationIgnored var wifi = false
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
+  @ObservationIgnored var pause: ((String) async -> Void)?  // 測試用：背景工作 check、load、save 動手前先停一下
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
   public convenience init(environment: TandemEnvironment) {
     self.init(environment: environment, player: nil)
@@ -200,30 +203,28 @@ public final class LibraryStore {
     restoreDownloads()
     playback.restore()
     checker = Task {
-      let (texts, pictures) = await Task.detached(priority: .utility) {
-        var texts = [String: String]()
-        var pictures = [String: String]()
-        for row in rows {
-          guard let content = row.bundle else { continue }
-          if !content.valid(root: root) {
-            texts[row.entry.id] = content.folder
-          } else if !content.valid(root: root, images: true) {
-            pictures[row.entry.id] = content.folder
-          }
+      var left = rows.compactMap { row in row.bundle.map { (row.entry.id, $0) } }
+      while !left.isEmpty {
+        await pause?("check")
+        let (texts, pictures) = await Task.detached(priority: .utility) { [left] in
+          let broken = left.filter { !$0.1.valid(root: root) }
+          let gone = Set(broken.map(\.0))
+          return (broken, left.filter { !gone.contains($0.0) && !$0.1.valid(root: root, images: true) })
+        }.value
+        // 查的時候可能剛好重新核對、換版或清圖，檔名已經不同。只有還是同一份才算數，變了的用現在的再查一次。
+        @MainActor func same(_ found: (String, Content)) -> Bool { records[found.0]?.bundle == found.1 }
+        left = (texts + pictures).filter { !same($0) }.compactMap { id, _ in records[id]?.bundle.map { (id, $0) } }
+        update(texts.filter(same).map(\.0)) { row in
+          row.bundle = nil
+          row.text = .queued
+          row.images = .none
         }
-        return (texts, pictures)
-      }.value
-      update(Array(texts.keys)) { row in
-        guard row.bundle?.folder == texts[row.entry.id] else { return }
-        row.bundle = nil
-        row.text = .queued
-        row.images = .none
-      }
-      update(Array(pictures.keys)) { row in
-        guard let content = row.bundle, content.folder == pictures[row.entry.id] else { return }
-        // 只留下真的還在的圖，缺的之後會補。
-        row.bundle?.files = content.files.filter { !$0.value.image || content.has($0.key, root: root) }
-        row.images = .partial
+        update(pictures.filter(same).map(\.0)) { row in
+          // 只留下真的還在的圖，缺的之後會補。
+          guard let content = row.bundle else { return }
+          row.bundle?.files = content.files.filter { !$0.value.image || content.has($0.key, root: root) }
+          row.images = .partial
+        }
       }
       Task.detached(priority: .utility) { sweep(root: root, rows: rows) }
     }
@@ -295,13 +296,19 @@ public final class LibraryStore {
     var next = merge(entries, absent: absent, moves: moves, now: now)
     let rows = entries.map(\.id) + absent
     let changed = rows.compactMap { next[$0] }.filter { base[$0.entry.id] != $0 }
-    try await Task.detached { try disk.save(changed, at: now) }.value
+    let touched = Touched()
+    self.touched = touched
+    defer { self.touched = nil }
+    await pause?("save")
+    let groups = moves.map { [$0.key] + $0.value }
+    try await Task.detached { try disk.save(changed, at: now, skip: { touched.ids(with: groups) }) }.value
     beforePublish?()
     // 寫入期間可能剛好有人釘選、留下進度或補好內容：用現在的資料重新合併一次。
-    if records != base {
+    let late = touched.ids(with: groups)
+    if records != base || !late.isEmpty {
       let first = next
       next = merge(entries, absent: absent, moves: moves, now: now)
-      try disk.save(next.filter { first[$0.key] != $0.value || records[$0.key] != base[$0.key] }.map(\.value))
+      try disk.save(next.filter { first[$0.key] != $0.value || records[$0.key] != base[$0.key] || late.contains($0.key) }.map(\.value))
     }
     if next != records || items.map(\.id) != entries.map(\.id) {
       publish(rows.compactMap { next[$0] })
@@ -397,19 +404,20 @@ public final class LibraryStore {
     next.deadWrites = annotations.failedCount + records.values.filter(\.dead).count
     if next != status { status = next }
   }
-  func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
-  // later：背景工作用，畫面最多半秒更新一次。
-  func update(_ ids: [String], later: Bool = false, _ change: (inout Record) -> Void) {
+  @discardableResult func update(_ id: String, _ change: (inout Record) -> Void) -> Bool { update([id], change) }
+  // later：背景工作用，畫面最多半秒更新一次。回傳 false 表示沒存進資料庫，一切照舊。
+  @discardableResult func update(_ ids: [String], later: Bool = false, _ change: (inout Record) -> Void) -> Bool {
     var rows = [Record]()
     for id in ids {
       guard var row = records[id] else { continue }
       change(&row)
       if row != records[id] { rows.append(row) }
     }
-    guard !rows.isEmpty else { return }
+    guard !rows.isEmpty else { return true }
+    touched?.add(rows.map(\.entry.id))  // 要在寫入之前說，整批寫書目的才知道要讓開
     do { try disk?.save(rows) } catch {
       if Trouble(error) != .storage { status.link = .serverError }
-      return
+      return false
     }
     for row in rows {
       records[row.entry.id] = row
@@ -426,6 +434,7 @@ public final class LibraryStore {
         show()
       }
     }
+    return true
   }
   private func show() {
     shower = nil
@@ -510,25 +519,37 @@ extension LibraryStore {
     guard let root = env?.root else { return }
     let usage = await storageUsage()
     var size = usage.text + usage.images
-    for row in ranked().reversed() where size > policy.limitBytes {
-      guard !row.pinned, let content = row.bundle, reading[content.folder] == nil else { continue }
+    func removing(_ row: Record) -> [String: Content.File] {
+      guard !row.pinned, let content = row.bundle, reading[content.folder] == nil else { return [:] }
       let keep = keepsText(row)
-      let removing = content.files.filter { !keep || $0.value.image }
-      guard !removing.isEmpty else { continue }
-      update(row.entry.id) {
-        $0.images = .none
-        $0.need = max($0.need ?? 0, content.usage.images)
-        if keep {
-          $0.bundle?.files = content.files.filter { !$0.value.image }
+      return content.files.filter { !keep || $0.value.image }
+    }
+    var ids = [String]()
+    for row in ranked().reversed() where size > policy.limitBytes {
+      let files = removing(row)
+      guard !files.isEmpty else { continue }
+      ids.append(row.entry.id)
+      size -= files.values.reduce(0) { $0 + $1.bytes }
+    }
+    // 一批一起寫，批與批之間讓畫面先動；刪檔在背景。
+    while !ids.isEmpty {
+      let batch = ids.prefix(50).filter { records[$0].map { !removing($0).isEmpty } == true }
+      ids.removeFirst(min(50, ids.count))
+      var files = [URL]()
+      let saved = update(batch) { row in
+        guard let content = row.bundle else { return }
+        files += removing(row).keys.compactMap { content.url($0, root: root) }
+        row.images = .none
+        row.need = max(row.need ?? 0, content.usage.images)
+        if keepsText(row) {
+          row.bundle?.files = content.files.filter { !$0.value.image }
         } else {
-          $0.bundle = nil
-          $0.text = .none
+          row.bundle = nil
+          row.text = .none
         }
       }
-      for (path, file) in removing where records[row.entry.id]?.bundle?.files[path] == nil {
-        if let url = content.url(path, root: root) { try? FileManager.default.removeItem(at: url) }
-        size -= file.bytes
-      }
+      guard saved else { return }
+      await Task.detached { [files] in files.forEach { try? FileManager.default.removeItem(at: $0) } }.value
     }
   }
 
@@ -565,16 +586,20 @@ extension LibraryStore {
         return nil
       }
       if let old = records[id]?.bundle, old.folder == content.folder {
-        keep(id, old, content, later: later)
+        guard keep(id, old, content, later: later) else { return .storage }
         checkAudioVersion(id)
         return nil
       }
-      update([id], later: later) {
+      let saved = update([id], later: later) {
         if $0.bundle?.pictures != content.pictures { $0.need = nil }
         $0.bundle = content
         $0.text = content.textState
         $0.images = content.imageState
         $0.textRetry = nil
+      }
+      guard saved else {
+        discard(content.folder)
+        return .storage
       }
       checkAudioVersion(id)
       if let old = row.bundle { discard(old.folder) }
@@ -586,19 +611,21 @@ extension LibraryStore {
     }
   }
   // 重新核對後內文沒變：沿用同一份，new 只帶新的書目細節與畫線。
-  private func keep(_ id: String, _ old: Content, _ new: Content, later: Bool) {
+  private func keep(_ id: String, _ old: Content, _ new: Content, later: Bool) -> Bool {
     let stale = old.files.filter { $0.key == "/api/item/" + id || $0.key.hasPrefix("/api/marks/") }
-    update([id], later: later) {
+    let saved = update([id], later: later) {
       for path in stale.keys { $0.bundle?.files[path] = nil }
       $0.bundle?.files.merge(new.files) { _, new in new }
       $0.bundle?.checked = new.checked
       $0.bundle?.broken = nil
       $0.textRetry = nil
     }
-    guard let root = env?.root else { return }
-    for file in stale.values where records[id]?.bundle?.files.values.contains(file) == false {
+    // 存進去了就清舊的；沒存進去，舊的還在用，清剛抓的。
+    guard let root = env?.root, let now = records[id]?.bundle?.files.values else { return saved }
+    for file in Array(stale.values) + Array(new.files.values) where !now.contains(file) {
       try? FileManager.default.removeItem(at: root.appendingPathComponent(old.folder + "/" + file.name))
     }
+    return saved
   }
   private func texts(urgent: Bool) -> Fetch {
     let (gate, send) = (textGate, fetch)
@@ -629,7 +656,7 @@ extension LibraryStore {
       let part = try await Writer(dir: dir, fetch: texts(urgent: urgent)).chapter(
         "/api/doc/\(id)/\(n)", known: Set(content.files.keys))
       var unused = part.files
-      update([id], later: later) {
+      let saved = update([id], later: later) {
         // 等的時候別人可能先補好了，或整份換掉了。
         guard var now = $0.bundle, now.folder == content.folder, now.rest?.contains(n) == true
         else { return }
@@ -645,10 +672,10 @@ extension LibraryStore {
         $0.images = now.imageState
         if now.rest == nil { $0.textRetry = nil }
       }
-      for file in unused.values {
+      for file in (saved ? unused : part.files).values {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(file.name))
       }
-      return nil
+      return saved ? nil : .storage
     } catch { return Trouble(error) }
   }
   // 補齊整本書：從正在看的往後，再回頭補前面。
@@ -802,6 +829,17 @@ extension LibraryStore {
   }
 }
 
+// 整批寫書目的同時，被別的動作改過的項目。那些已經存了比較新的，整批寫的要跳過。
+final class Touched: Sendable {
+  private let set = Mutex(Set<String>())
+  func add(_ ids: [String]) { set.withLock { $0.formUnion(ids) } }
+  // 換了識別碼的新舊兩筆要一起存，有一筆被改過就一起跳過。
+  func ids(with groups: [[String]]) -> Set<String> {
+    let now = set.withLock { $0 }
+    return groups.filter { !now.isDisjoint(with: $0) }.reduce(now) { $0.union($1) }
+  }
+}
+
 // 清掉中斷留下的暫存與沒登記的舊版本。一小時內的不動，可能正在寫。
 private func sweep(root: URL, rows: [Record]) {
   let fm = FileManager.default
@@ -904,15 +942,21 @@ extension LibraryStore {
     let p = row.verifying ?? current
     let path = "/api/progress/" + id
     let mine = Set(row.sent ?? [])
+    // 等回應時人可能已經選了要用哪一邊，基準就變了。這時晚到的答案不算，重新問一次。
+    func stale() -> Bool {
+      guard records[id]?.baseAt != base else { return false }
+      flushAgain = true
+      return true
+    }
     func delivered(_ position: Position) {
-      update(id) {
+      let saved = update(id) {
         $0.verifying = nil
         $0.sent = nil
         $0.sendRetry = nil
         $0.entry.progress = position
         $0.baseAt = $0.local == p ? nil : position.at
       }
-      if records[id]?.baseAt != nil { flushAgain = true }
+      if saved, records[id]?.baseAt != nil { flushAgain = true }
     }
     do {
       if row.verifying == nil {
@@ -928,14 +972,17 @@ extension LibraryStore {
           return nil
         }
         if !same || (latest?.at ?? 0) < p.at {
-          update(id) { $0.sent = ($0.sent ?? []) + [p.at] }
+          // 記不下「這筆是我送的」就先不送，不然之後會把自己送的當成另一台。
+          guard update(id, { $0.sent = ($0.sent ?? []) + [p.at] }) else { return .storage }
           try await put(path, JSONEncoder().encode(p))
+          if stale() { return nil }
         }
         update(id) { $0.verifying = p }
       }
       let history = try JSONDecoder().decode(
         [Position].self, from: await fetch(path + "/history"))
       answered = true
+      if stale() { return nil }
       let race = history.filter { $0.at > base && !mine.contains($0.at) && !$0.samePlace(p) }
         .max { $0.at < $1.at }
       if let race {
@@ -948,10 +995,11 @@ extension LibraryStore {
       }
     } catch let failure as HTTPFailure where failure.code == 409 {
       do {
-        guard let other = try await remote(path) else { return nil }
+        guard let other = try await remote(path), !stale() else { return nil }
         if other.samePlace(p) { delivered(other) } else { update(id) { $0.conflict = other } }
       } catch { return Trouble(error) }
     } catch let failure as HTTPFailure where [400, 404].contains(failure.code) {
+      if stale() { return nil }
       update(id) { $0.dead = true }
     } catch {
       let trouble = Trouble(error)

@@ -140,14 +140,17 @@ struct Disk: Sendable {
     else { return nil }
     return record
   }
-  func save(_ rows: [Record], at: Date? = nil) throws {
+  // skip：輪到自己寫的那一刻才問，這些已經有更新的，不可以蓋掉。
+  func save(_ rows: [Record], at: Date? = nil, skip: () -> Set<String> = { [] }) throws {
+    let encoded = try rows.map { ($0.entry.id, try JSONEncoder().encode($0)) }
     try queue.write { db in
+      let newer = skip()
       // 原地更新，不換列號，重開後書櫃順序才不會變。
       let put = try db.makeStatement(
         sql:
           "INSERT INTO library VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
-      for row in rows {
-        try put.execute(arguments: [row.entry.id, try JSONEncoder().encode(row)])
+      for (id, data) in encoded where !newer.contains(id) {
+        try put.execute(arguments: [id, data])
       }
       if let at { try Self.set(db, "sync", at) }
     }
