@@ -20,7 +20,7 @@ export function proxy(upstream) {
       res.writeHead(reply.statusCode,{'Content-Type':reply.headers['content-type']||'application/octet-stream'})
       reply.on('error',()=>res.destroy()).pipe(res)
     })
-    out.on('error',()=>res.writeHead(502).end()).end()
+    out.on('error',()=>res.headersSent?res.destroy():res.writeHead(502).end()).end()
   })
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href)

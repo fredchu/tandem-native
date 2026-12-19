@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
@@ -14,4 +15,4 @@ test('拒絕寫入和 HEAD，只有 GET 能到上游', async t=>{
  assert.equal(await (await fetch(url+'/api/library')).text(),'/api/library')
  assert.equal(hits,1)
 })
-test('示範庫種類齊全',()=>assert.match(execFileSync('./Tools/demo/run.sh',['--check']).toString(),/直排/))
+test('示範庫種類齊全',()=>assert.match(execFileSync(fileURLToPath(new URL('./demo/run.sh',import.meta.url)),['--check']).toString(),/直排/))
