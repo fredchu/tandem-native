@@ -13,6 +13,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var written = 0
     private var down = false
     private var wait = 0.0
+    private var code: Int?
     static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
     private var counts: [Int]
 
@@ -28,7 +29,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
                 if words.first == "PUT", !self.down { self.written += 1 }
                 let gone = self.down || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
                 let body = self.reply(path)
-                let head = "HTTP/1.1 \(gone ? "503 Service Unavailable" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let head = "HTTP/1.1 \(self.code.map { "\($0) Refused" } ?? (gone ? "503 Service Unavailable" : "200 OK"))\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 self.queue.asyncAfter(deadline: .now() + (path.hasPrefix("/api/library") ? self.wait : 0)) {
                     c.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
                 }
@@ -43,6 +44,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     func grow(_ n: Int) { queue.sync { extra = n } }
     func read(on other: [String: Any]) { queue.sync { progress = other } } // 另一台讀到哪裡
     func slow(_ s: Double) { queue.sync { wait = s } } // 書目晚幾秒才回
+    func answer(_ n: Int?) { queue.sync { code = n } } // 一律回這個狀態碼；nil＝恢復正常
     func cut(_ on: Bool) { queue.sync { down = on } } // 伺服器暫時壞掉
     var writes: Int { queue.sync { written } }
     func stop() { listener.cancel() }

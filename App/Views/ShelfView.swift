@@ -33,8 +33,10 @@ struct ShelfView: View {
         @Bindable var settings = settings
         NavigationStack {
             GroupPager(shelf: shelf, groups: groups) { arranging = true }
+                .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
                 .tapeTitle(title)
+                .navigationSubtitle(store.status.trouble(store.items))
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("排序與篩選", systemImage: "line.3.horizontal.decrease") {

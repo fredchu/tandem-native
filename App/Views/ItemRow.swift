@@ -180,7 +180,7 @@ struct ItemList: View {
             .refreshable { await store.refresh() }
             .keepsPosition(anchorKey, visible, proxy, top: insets.top, sections: group.sections.map { $0.items.map(\.id) })
         }
-        .overlay { if group.count == 0 { EmptyGroup() } }
+        .overlay { if group.count == 0 { EmptyGroup().padding(insets) } }
     }
 }
 
@@ -348,6 +348,10 @@ extension View {
 }
 
 struct EmptyGroup: View {
+    var title = "這裡目前沒有東西"
+    var words = "有新的進來就會出現在這裡。"
+    @Environment(\.showAll) private var showAll
+    @Environment(\.palette) private var palette
     @Environment(LibraryStore.self) private var store
     private var why: String {
         switch store.status.link {
@@ -359,15 +363,19 @@ struct EmptyGroup: View {
     }
     var body: some View {
         if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("正在把書櫃搬進手機").font(.headline)
-                ForEach(0..<3, id: \.self) { _ in
-                    VStack(alignment: .leading) {
-                        Text("TND-000").font(.footnote)
-                        Text("正在讀取書名與文章標題").font(.headline)
-                    }.redacted(reason: .placeholder).accessibilityHidden(true)
+            Color.clear.overlay(alignment: .topLeading) { // 大字級時比畫面高，從上面開始放、下面切掉
+            VStack(alignment: .leading, spacing: 18) {
+                Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk)
+                ForEach(0..<6, id: \.self) { n in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("TND-0000").font(.footnote)
+                        Text(n.isMultiple(of: 2) ? "正在讀取書名與文章的標題" : "正在讀取書名").font(.body.weight(.semibold))
+                        Text("2026/12/19 · 來源").font(.footnote)
+                    }.lineLimit(1).redacted(reason: .placeholder).foregroundStyle(palette.tapeDim).accessibilityHidden(true)
                 }
-            }.foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16).padding(.top, 10)
+            }.clipped()
         }
         else if store.items.isEmpty {
             ContentUnavailableView {
@@ -375,8 +383,14 @@ struct EmptyGroup: View {
             } description: {
                 Text(why)
             } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass) }
+        } else if let showAll {
+            ContentUnavailableView {
+                Label("這一組還沒有存到手機的", systemImage: "iphone")
+            } description: {
+                Text("現在只看手機裡的。")
+            } actions: { Button("看全部", action: showAll).buttonStyle(.glass) }
         } else {
-            ContentUnavailableView("這裡目前沒有東西", systemImage: "tray", description: Text("如果開著「只看手機裡的」，關掉就會看到全部。"))
+            ContentUnavailableView(title, systemImage: "tray", description: Text(words))
         }
     }
 }

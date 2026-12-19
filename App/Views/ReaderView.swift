@@ -323,7 +323,12 @@ private struct ReaderProblem: View {
     }
     private var detail: String {
         switch error {
-        case .notOnDevice: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
+        case .notOnDevice:
+            switch store.status.link {
+            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+            case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
+            default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
+            }
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
