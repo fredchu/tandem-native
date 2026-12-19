@@ -707,7 +707,7 @@ extension LibraryStore {
     hold(content.folder)
     defer { release(content.folder) }
     do {
-      let part = try await Writer(dir: dir, fetch: texts(urgent: urgent)).chapter(
+      let part = try await Writer(id: id, dir: dir, fetch: texts(urgent: urgent)).chapter(
         "/api/doc/\(id)/\(n)", known: content.settled)
       var unused = part.files
       let saved = update([id], later: later) {
@@ -733,7 +733,7 @@ extension LibraryStore {
       return saved ? nil : .storage
     } catch {
       let trouble = Trouble(error)
-      guard trouble == .content else { return trouble }
+      guard error is NoText else { return trouble }
       // 伺服器沒有這一章的本文：記下來，不要每次都問，其他章照補。
       let saved = update([id], later: later) {
         guard var now = $0.bundle, now.folder == content.folder, now.rest?.remove(n) != nil else { return }
@@ -755,7 +755,8 @@ extension LibraryStore {
     let now = readers[id]?.session?.chapter ?? row.local?.ch ?? row.entry.progress?.ch ?? 0
     let order = rest.filter { $0 >= now }.sorted() + rest.filter { $0 < now }.sorted()
     let result = await run(order) { n in await self.chapter(id, n, later: later) }
-    if let problem = result.problem, problem != .content { textFailed(id, problem, later: later) }
+    // 真的缺內文的章已經記下來、不在 rest 裡；還有剩的才算沒補完。
+    if let problem = result.problem, records[id]?.bundle?.rest != nil { textFailed(id, problem, later: later) }
     // 一章都沒拿到，也算這本書沒成功。
     return result.stop ?? (result.failed == order.count ? result.problem : nil)
   }

@@ -120,9 +120,13 @@ struct Part: Sendable {
   var absent = Set<String>()
 }
 
+// 伺服器好好回答，但這一章的內文是空的：書裡本來就缺。
+// 章節回 404 是整本書不在了，回看不懂的東西是中間有人擋，都不算，之後再試。
+struct NoText: Error {}
+
 // 把文字檔寫進某個資料夾。
 struct Writer: Sendable {
-  let dir: URL, fetch: Fetch
+  let id: String, dir: URL, fetch: Fetch
   var interrupt: Int?
   func save(_ path: String, _ data: Data) throws -> Content.File {
     guard !data.isEmpty else { throw ReaderError.unreadable }
@@ -165,7 +169,7 @@ struct Writer: Sendable {
     }
     let bytes = try await fetch(path)
     let doc = try JSONDecoder().decode(Document.self, from: bytes)
-    guard !doc.html.isEmpty else { throw ReaderError.unreadable }
+    guard !doc.html.isEmpty else { throw NoText() }
     part.files[path] = try save(path, bytes)
     scan(doc.html)
     scan(doc.inline ?? "")
@@ -180,6 +184,8 @@ struct Writer: Sendable {
     for path in fonts where !known.contains(path) {
       if let font = try await extra(path) { part.files[path] = try save(path, font) } else { part.absent.insert(path) }
     }
+    // 整本書剛好不在了也會回 404：書還在，才能說是缺這個檔。
+    if !part.absent.isEmpty { _ = try await fetch("/api/item/" + id) }
     return part
   }
 }
@@ -201,7 +207,7 @@ struct Download: Sendable {
     flags.isExcludedFromBackup = true
     try folder.setResourceValues(flags)
     if interrupt == 1 { throw CancellationError() }
-    let writer = Writer(dir: staging, fetch: fetch, interrupt: interrupt)
+    let writer = Writer(id: id, dir: staging, fetch: fetch, interrupt: interrupt)
     func save(_ path: String, _ data: Data) throws { result.files[path] = try writer.save(path, data) }
     let itemPath = "/api/item/" + id
     let data = try await fetch(itemPath)
@@ -225,6 +231,7 @@ struct Download: Sendable {
       "/api/marks/" + id + "?s2t="
       + ((detail.settings?.s2t ?? detail.simplified ?? false) ? "1" : "0")
     try save(marks, try await fetch(marks))
+    var missed = Set<Int>()  // 這次真的問過、沒拿到的章
     if detail.kind != .audio {
       var chapters = Array(detail.chapters.indices)
       if let first, detail.kind == .epub, chapters.count > 1 {
@@ -235,9 +242,14 @@ struct Download: Sendable {
       for i in chapters {
         let path = detail.kind == .md ? "/api/md/" + id : "/api/doc/" + id + "/\(i)"
         let part: Part
-        do { part = try await writer.chapter(path, known: result.settled) } catch where detail.chapters.count > 1 && Trouble(error) == .content {
-          // 只缺這一章，別章照存。
-          result.lost = (result.lost ?? []).union([i])
+        do { part = try await writer.chapter(path, known: result.settled) } catch where detail.kind == .epub && detail.chapters.count > 1 && Trouble(error) == .content {
+          // 只缺這一章，別章照存。不是真的缺，就留著之後再補。
+          missed.insert(i)
+          if error is NoText {
+            result.lost = (result.lost ?? []).union([i])
+          } else {
+            result.rest = (result.rest ?? []).union([i])
+          }
           continue
         }
         if !part.absent.isEmpty { result.absent = (result.absent ?? []).union(part.absent) }
@@ -246,10 +258,16 @@ struct Download: Sendable {
         result.external += part.external
       }
     }
-    guard result.textState != .failed else { throw ReaderError.unreadable }
+    // 一章都沒拿到就是沒成功。例外：先抓的那章真的缺內文，別章還沒問。
+    guard detail.kind != .epub || result.lost != nil && result.rest != nil
+      || result.files.keys.contains(where: { $0.hasPrefix("/api/doc/") })
+    else { throw ReaderError.unreadable }
     // 手機裡本來就有的，伺服器現在卻說沒有：不換，留著原來那份。
-    let gone = (result.absent ?? []).union((result.lost ?? []).map { "/api/doc/" + id + "/\($0)" })
-    if let previous, gone.contains(where: { previous.files[$0] != nil }) { throw ReaderError.unreadable }
+    // 還沒問的章不算。樣式的網址帶版本號，比的時候不看。
+    func bare(_ path: String) -> Substring { path.prefix { $0 != "?" } }
+    let without = missed.map { "/api/doc/" + id + "/\($0)" }
+    let had = Set((previous?.files.keys).map { $0.map(bare) } ?? [])
+    if (without + (result.absent ?? [])).contains(where: { had.contains(bare($0)) }) { throw ReaderError.unreadable }
     // 內文沒變就沿用原來那份，只換書目細節與畫線。
     if let previous, previous.rest == nil, result.rest == nil,
       previous.pictures == result.pictures

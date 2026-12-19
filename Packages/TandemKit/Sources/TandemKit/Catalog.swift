@@ -224,7 +224,7 @@ enum Trouble: Error {
     switch error {
     case let known as Trouble: self = known
     case is CancellationError: self = .cancelled
-    case is DecodingError, is ReaderError: self = .content
+    case is DecodingError, is ReaderError, is NoText: self = .content
     case let e as HTTPFailure:
       switch e.code {
       case 401, 403, 300..<400: self = .identity  // 轉址代表被帶去登入頁
