@@ -12,6 +12,18 @@ import WebKit
   }
 
   #if os(iOS)
+  // 打開就先拿焦點，系統會趁這時把鍵盤載好。等長按時才載會卡住畫面，
+  // 字還沒選好手指就放開，第一次的選單便不出來（iOS 26.3、27.2 實測）。
+  // 上面蓋著視窗時不搶，可能正在寫備註。
+  func takeFocus() {
+    guard readerSession?.isReady == true, let window, window.rootViewController?.presentedViewController == nil else { return }
+    becomeFirstResponder()
+  }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    takeFocus()
+  }
+
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
     guard selection != nil, builder.menu(for: .standardEdit) != nil else { return }

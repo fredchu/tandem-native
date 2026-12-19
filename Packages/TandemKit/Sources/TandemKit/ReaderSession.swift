@@ -186,6 +186,9 @@ public final class ReaderSession {
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
         isReady = true
+        #if os(iOS)
+          (webView as? MarkWebView)?.takeFocus()
+        #endif
         paintMarks()
         store?.playback.tellReader(again: true)
         if let asked { call(asked.script, asked.arguments) }
