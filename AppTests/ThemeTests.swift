@@ -20,6 +20,18 @@ import Testing
         }
     }
 
+    // 「正在聽」的章號：藍字放在深色外框上要讀得到
+    @Test func chapterNumbersReadable() {
+        func light(_ c: Color) -> Double {
+            let r = c.resolve(in: EnvironmentValues())
+            return 0.2126 * Double(r.linearRed) + 0.7152 * Double(r.linearGreen) + 0.0722 * Double(r.linearBlue)
+        }
+        for id in ThemeID.allCases {
+            let p = Palette(id)
+            #expect((light(p.tapeBlue) + 0.05) / (light(p.tape) + 0.05) >= 4.5, "\(id)")
+        }
+    }
+
     @Test func webColors() {
         let values: [ThemeID: [UInt32]] = [
             .cassette: [0x2a1c15,0x3a2a21,0x8e705d,0xd8c9bd,0xb3a194,0xffffff,0x1a1a1a,0x4d4d4d,0x6e6e6e,0xe6e0db,0x1d5fa8],

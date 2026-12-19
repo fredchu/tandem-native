@@ -50,6 +50,21 @@ nonisolated final class LooksTests: XCTestCase {
         audit(app, "5search")
     }
 
+    // 白書卡慢慢捲過分頁列，每一小步拍一張，找對比最差的位置
+    @MainActor func testBarsOverCards() {
+        for (bar, options) in [("wide", ["-wideBar"]), ("small", [])] {
+            let app = launch(["-demo", "-playing"] + options)
+            XCTAssertTrue(app.buttons["mini.open"].waitForExistence(timeout: 8))
+            app.tabBars.buttons["書"].tap()
+            app.swipeUp() // 往下捲分頁列會縮小，所以先捲下去，再一步步往回拉
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            for i in 0 ..< 10 {
+                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 26)), withVelocity: .slow, thenHoldForDuration: 0.3)
+                shot("bar-\(bar)\(i)")
+            }
+        }
+    }
+
     @MainActor func testPlayer() {
         let app = launch(["-demo", "-playing", "-nowPlaying"])
         XCTAssertTrue(app.buttons["player.play"].waitForExistence(timeout: 8))

@@ -119,7 +119,8 @@ private struct TapeTitle: ViewModifier {
 private struct TapeRow: ViewModifier {
     @Environment(\.palette) private var palette
     func body(content: Content) -> some View {
-        content.listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+        content.alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] } // 系統預設短 4 點，跟進度線對不齊
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
             .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
     }
 }
