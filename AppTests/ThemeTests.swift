@@ -1,0 +1,32 @@
+import SwiftUI
+import Testing
+@testable import TandemNative
+
+@MainActor struct ThemeTests {
+    @Test func statusLabels() {
+        #expect(Set(StateMarkKind.allCases.map(\.label)) == ["播放中","暫停","背景暫停","準備中","正在存到手機","已存手機","沒有網路","讀不到","還沒存到手機"])
+    }
+
+    @Test func bundledFonts() {
+        for weight in ["Bold", "Medium"] {
+            #expect(UIFont(name: "BarlowCondensed-" + weight, size: 15) != nil)
+        }
+    }
+
+    @Test func webColors() {
+        let values: [ThemeID: [UInt32]] = [
+            .cassette: [0x2a1c15,0x3a2a21,0x8e705d,0xd8c9bd,0xb3a194,0xffffff,0x1a1a1a,0x4d4d4d,0x6e6e6e,0xe6e0db,0x1d5fa8],
+            .kraft: [0x3b2a1e,0x4a3628,0x9d7f6a,0xd8c9bd,0xb3a194,0xf3e9d2,0x2b2118,0x554536,0x6f5d4c,0xdccdae,0x1d5fa8],
+            .night: [0x120c09,0x1f1611,0x7a604f,0xd8c9bd,0xb3a194,0x1d1612,0xe9dfd5,0xc4b6a9,0xa39384,0x3a2e26,0x6aa2e6],
+            .ink: [0,0x111111,0x606060,0xd8c9bd,0xb3a194,0,0xd6d6d6,0xb0b0b0,0x8f8f8f,0x2a2a2a,0x6aa2e6],
+            .navy: [0x0c1624,0x15243a,0x4e6e9f,0xd5deea,0xa3b2c7,0x132235,0xdfe7f0,0xb8c5d6,0x94a4ba,0x26384f,0x7fb2f0]
+        ]
+        for id in ThemeID.allCases {
+            let h = Palette(id).hex
+            let actual = [h.tape,h.tape2,h.tapeLine,h.tapeInk,h.tapeDim,h.card,h.ink,h.ink2,h.ink3,h.rule,h.blue]
+            #expect(actual == values[id])
+        }
+        #expect([Palette.red, Palette.redKey, Palette.yellow, Palette.tapeBlue, Palette.reel] ==
+            [0xe4572e, 0xc8461f, 0xf2b705, 0x1d5fa8, 0x5a3b2c].map(Color.init(hex:)))
+    }
+}

@@ -1,0 +1,382 @@
+import SwiftUI
+import TandemKit
+
+struct ItemRow: View {
+    let item: LibraryItem
+    var showsSource = true
+    @Environment(Playback.self) private var playback
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
+                if !size.isAccessibilitySize { Spacer(minLength: 0) }
+                if let c = item.conflictWords { Text(c).font(.caption) }
+                if let mark { StateMark(kind: mark) }
+            }
+            .foregroundStyle(palette.tapeDim)
+            Text(item.title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(size.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(visualMeta).font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
+            if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).padding(.top, 4) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private var mark: StateMarkKind? { playback.isCurrent(item.id) ? (playback.isPlaying ? .playing : .paused) : item.mark }
+
+    private var metadata: [String] {
+        var p: [String] = []
+        if let d = item.published { p.append(d.prec == "year" ? "\(d.date) 年" : d.date.replacingOccurrences(of: "-", with: "/")) }
+        if showsSource { p.append(item.source) }
+        if let a = item.audioDuration { p.append("有聲 \(Duration.short(a))") }
+        if item.bilingual { p.append("中英對照") }
+        if let x = item.progressWords { p.append(x) }
+        return p
+    }
+
+    private var visualMeta: AttributedString {
+        let value = metadata.joined(separator: size.isAccessibilitySize ? "\n" : " · ")
+        var text = AttributedString(value)
+        for match in value.matches(of: /[0-9%]+/) {
+            if let range = Range(match.range, in: text) {
+                text[range].font = .numeral(14, relativeTo: .footnote, bold: false)
+            }
+        }
+        return text
+    }
+
+    private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + [item.conflictWords, mark?.label].compactMap(\.self)).joined(separator: "，") }
+}
+
+// 點列打開閱讀；右邊的播放鍵在原地播，不離開清單
+struct ItemLink: View {
+    let item: LibraryItem
+    var showsSource = true
+    var body: some View {
+        HStack(spacing: 4) {
+            NavigationLink(value: item.id) { ItemRow(item: item, showsSource: showsSource) }.navigationLinkIndicatorVisibility(.hidden)
+            RowPlay(item: item)
+        }
+    }
+}
+
+// 三張清單（文章、在讀、搜尋）共用的疏密
+extension View {
+    func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0) }
+    func tapeRow() -> some View { modifier(TapeRow()) }
+    func tapeHeader(leading: Double = 0) -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16 + leading, bottom: 2, trailing: 16)) }
+    func tapeTitle(_ title: String) -> some View { modifier(TapeTitle(title: title)) }
+}
+
+// 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線
+private struct TapeTitle: ViewModifier {
+    let title: String
+    @State private var safe = 0.0
+    @State private var edge = 0.0 // 系統把導覽列左邊第一個元件放在哪裡
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .toolbarTitleDisplayMode(safe > 0 ? .inline : .inlineLarge)
+            .toolbar(removing: safe > 0 ? .title : nil)
+            .toolbar {
+                if safe > 0 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize()
+                            .frame(minWidth: 44, alignment: .leading) // 不到 44 點時系統會置中，跟下面量位置的互相牽動，永遠排不完
+                            .accessibilityAddTraits(.isHeader)
+                            .padding(.leading, max(0, safe + 16 - edge))
+                            .onGeometryChange(for: Double.self) { $0.frame(in: .global).minX } action: { edge = $0 }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            .onGeometryChange(for: Double.self) { $0.safeAreaInsets.leading } action: { safe = $0 }
+    }
+}
+
+private struct TapeRow: ViewModifier {
+    @Environment(\.palette) private var palette
+    func body(content: Content) -> some View {
+        content.listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+            .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+    }
+}
+
+struct ProgressLine: View {
+    let value: Double
+    @Environment(\.palette) private var palette
+    var body: some View {
+        Rectangle().fill(palette.tapeLine.opacity(0.35)).frame(height: 2)
+            .overlay(alignment: .leading) { Rectangle().fill(palette.tapeInk).scaleEffect(x: value, anchor: .leading) }
+            .accessibilityHidden(true)
+    }
+}
+
+extension Duration {
+    static func short(_ s: TimeInterval) -> String {
+        let m = max(1, Int((s / 60).rounded()))
+        return m >= 60 ? "\(m / 60) 小時 \(m % 60) 分" : "\(m) 分"
+    }
+}
+
+struct ItemMenu: View {
+    let item: LibraryItem
+    @Environment(LibraryStore.self) private var store
+    @Environment(Playback.self) private var playback
+    var body: some View {
+        if playback.enabled, item.audioDuration != nil {
+            Button("播放", systemImage: "play") { playback.play(item) }
+            Button("移除音檔", systemImage: "trash", role: .destructive) { playback.cancelDownload(item.id) }
+            Divider()
+        }
+        Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
+        Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id) }
+        if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id) } }
+    }
+}
+
+// 一個分組的整張清單：自己記得捲到哪一列
+struct ItemList: View {
+    let group: ItemGroup
+    let anchorKey: String
+    var insets = EdgeInsets()
+    @Environment(\.palette) private var palette
+    @Environment(LibraryStore.self) private var store
+    @State private var visible = VisibleRows()
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                ForEach(group.sections) { section in
+                    Section {
+                        ForEach(section.items) { item in
+                            ItemLink(item: item, showsSource: group.id == ItemGroup.all)
+                                .contextMenu { ItemMenu(item: item) }
+                                .tracked(item.id, visible, margin: 7)
+                                .tapeRow() // 要放最外層，裡面的列底色才傳得到清單
+                        }
+                    } header: {
+                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader(leading: insets.leading) // 區標題不吃清單的左右邊界
+                    }
+                }
+            }
+            .tapeList()
+            .contentMargins(.top, insets.top, for: .scrollContent)
+            .contentMargins(.bottom, insets.bottom, for: .scrollContent)
+            .contentMargins(.leading, insets.leading, for: .scrollContent)
+            .contentMargins(.trailing, insets.trailing, for: .scrollContent)
+            .contentMargins(.vertical, insets, for: .scrollIndicators)
+            .tapeBackground()
+            .refreshable { await store.refresh() }
+            .keepsPosition(anchorKey, visible, proxy, top: insets.top, sections: group.sections.map { $0.items.map(\.id) })
+        }
+        .overlay { if group.count == 0 { EmptyGroup() } }
+    }
+}
+
+extension View {
+    func keepsPosition(_ key: String, _ rows: VisibleRows, _ proxy: ScrollViewProxy, top: Double, sections: [[String]]) -> some View {
+        modifier(KeepsPosition(key: key, rows: rows, proxy: proxy, top: top, sections: sections))
+    }
+}
+
+private struct KeepsPosition: ViewModifier {
+    let key: String, rows: VisibleRows, proxy: ScrollViewProxy, top: Double, sections: [[String]]
+    private var ids: [String] { sections.flatMap(\.self) }
+    @Environment(AppSettings.self) private var settings
+    @Environment(LibraryStore.self) private var store
+    @State private var ready = false // 還原完才開始記，免得剛出現時的空位置蓋掉舊的
+    @State private var finder = ScrollFinder()
+    @Environment(\.isShownPage) private var shown
+
+    func body(content: Content) -> some View {
+        content
+            .background(FinderView(finder: finder))
+            .task(id: shown) {
+                // 剛出現的頭幾格，清單還沒放進畫面，找不到就下一格再找
+                for _ in 0 ..< 30 where shown {
+                    if finder.leadTabBar() { return }
+                    try? await Task.sleep(for: .milliseconds(16))
+                    if Task.isCancelled { return }
+                }
+            }
+            .onChange(of: top, initial: true) { rows.top = top }
+            .task {
+                if var want = settings.anchor(key) {
+                    want.id = store.currentID(for: want.id) // 原始檔改過就換了編號
+                    await hold(want)
+                }
+                ready = true
+            }
+            // 來了新文章：系統記的是「第幾區第幾列」，多一區就會跳走，所以自己記住最上面那列再對回去。
+            // 本來就在最頂端的人要看到新的，不動
+            .onChange(of: ids) { _, new in
+                let known = Set(new)
+                guard let want = finder.want.flatMap({ known.contains($0.id) ? $0 : nil }) ?? (finder.atTop ? nil : rows.anchor(in: known)) else { return }
+                finder.job?.cancel()
+                finder.hold(want, top: top, sections: sections)
+                proxy.scrollTo(want.id, anchor: .top)
+                finder.job = Task { await hold(want, scroll: false) }
+            }
+            .onScrollPhaseChange { old, phase in
+                if phase == .interacting { ready = true; finder.want = nil }
+                if ready, phase == .idle, old != .idle { settings.setAnchor(finder.atTop ? nil : rows.anchor(), key) }
+            }
+    }
+
+    // SwiftUI 的清單只能對到最上面，差的幾點自己補。
+    // 頭幾格畫面裡列高是估計的、上緣也還沒定案，所以連量幾次；手指一碰就停
+    private func hold(_ want: ScrollAnchor, scroll: Bool = true) async {
+        finder.want = want
+        var found = false
+        for n in 0 ..< 8 {
+            if n == 0 ? scroll : rows.frames[want.id] == nil { proxy.scrollTo(want.id, anchor: .top) }
+            try? await Task.sleep(for: .milliseconds(16))
+            if Task.isCancelled { return }
+            finder.holding = nil // 換下面量實際位置來微調，兩邊不可以互相改
+            guard let f = rows.frames[want.id], let view = finder.scrollView else { continue }
+            if view.isTracking { break }
+            found = true
+            let off = f.minY - rows.top - want.y
+            if abs(off) >= 0.5 { view.contentOffset.y += off }
+        }
+        if found { finder.want = nil } // 沒找到就先留著，等資料進來再對
+    }
+}
+
+private final class ScrollFinder {
+    weak var probe: UIView?
+    var want: ScrollAnchor? // 正要對回去的位置
+    var job: Task<Void, Never>?
+    var holding: NSKeyValueObservation?
+
+    // 系統捲過去的位置沒算上方讓出來的空間，要等下一張畫面才量得到差多少，就會閃一下。
+    // 所以它一捲，馬上照那一列在版面裡的位置改成對的，同一張畫面就到位
+    func hold(_ want: ScrollAnchor, top: Double, sections: [[String]]) {
+        guard let s = sections.firstIndex(where: { $0.contains(want.id) }), let i = sections[s].firstIndex(of: want.id) else { return }
+        var mine = false
+        holding = scrollView?.observe(\.contentOffset) { view, _ in
+            MainActor.assumeIsolated {
+                // 版面還是舊資料時不可以用新的編號去問
+                guard !mine, !view.isTracking, let list = view as? UICollectionView, list.numberOfSections == sections.count else { return }
+                let extra = list.numberOfItems(inSection: s) - sections[s].count // 系統把區標題也算一列時是 1
+                guard extra == 0 || extra == 1, let row = list.layoutAttributesForItem(at: IndexPath(item: i + extra, section: s)) else { return }
+                let inset = list.adjustedContentInset
+                let y = row.frame.minY + list.convert(list.bounds.origin, to: nil).y - top - want.y
+                mine = true
+                list.contentOffset.y = max(-inset.top, min(y, list.contentSize.height + inset.bottom - list.bounds.height))
+                mine = false
+            }
+        }
+    }
+
+    var atTop: Bool { scrollView.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true }
+
+    // 清單包在左右滑的分頁裡，系統認不出該跟著哪一個捲動縮小分頁列，所以換到哪一頁就指定那一頁的。
+    // 要在手指碰到之前就指定好，滑到一半才指定，那一次不會縮
+    func leadTabBar() -> Bool {
+        guard let view = scrollView else { return false }
+        var next: UIResponder? = probe
+        while let r = next {
+            if let page = r as? UIViewController, page.parent is UINavigationController {
+                if page.contentScrollView(for: .bottom) !== view { page.setContentScrollView(view, for: .bottom) }
+                return true
+            }
+            next = r.next
+        }
+        return false
+    }
+
+    // 探針是清單的背景，所以自己那一頁的清單一定排在它後面。換組淡入淡出時兩頁疊在一起，不可往前找到別頁
+    var scrollView: UIScrollView? {
+        guard let probe, let window = probe.window else { return nil }
+        let here = probe.convert(probe.bounds, to: window)
+        func search(_ v: UIView) -> UIScrollView? {
+            if let s = v as? UIScrollView, abs(s.convert(s.bounds, to: window).midX - here.midX) < 1, s.contentSize.width <= s.bounds.width + 1 { return s }
+            for sub in v.subviews { if let hit = search(sub) { return hit } }
+            return nil
+        }
+        var child: UIView = probe
+        while let v = child.superview {
+            if let i = v.subviews.firstIndex(of: child) {
+                for next in v.subviews[(i + 1)...] { if let hit = search(next) { return hit } }
+            }
+            child = v
+        }
+        return nil
+    }
+}
+
+private struct FinderView: UIViewRepresentable {
+    let finder: ScrollFinder
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        finder.probe = v
+        return v
+    }
+    func updateUIView(_: UIView, context: Context) {}
+}
+
+// 目前在畫面上的列各在什麼高度。捲動時一直變，所以不放進會觸發重畫的狀態
+final class VisibleRows {
+    var frames: [String: CGRect] = [:]
+    var top = 0.0
+
+    func anchor(in ids: Set<String>? = nil) -> ScrollAnchor? {
+        frames.filter { $0.value.maxY > top + 1 && ids?.contains($0.key) != false }
+            .min { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }
+            .map { ScrollAnchor(id: $0.key, y: $0.value.minY - top) }
+    }
+}
+
+extension View {
+    func tracked(_ id: String, _ rows: VisibleRows, margin: Double = 0) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global).insetBy(dx: 0, dy: -margin) } action: { rows.frames[id] = $0 }
+            .onDisappear { rows.frames[id] = nil }
+    }
+}
+
+struct EmptyGroup: View {
+    @Environment(LibraryStore.self) private var store
+    private var why: String {
+        switch store.status.link {
+        case .offline: "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。"
+        case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+        case .serverError: "伺服器現在有問題，等一下再試。"
+        default: "正在把書櫃搬進手機。"
+        }
+    }
+    var body: some View {
+        if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("正在把書櫃搬進手機").font(.headline)
+                ForEach(0..<3, id: \.self) { _ in
+                    VStack(alignment: .leading) {
+                        Text("TND-000").font(.footnote)
+                        Text("正在讀取書名與文章標題").font(.headline)
+                    }.redacted(reason: .placeholder).accessibilityHidden(true)
+                }
+            }.foregroundStyle(.secondary)
+        }
+        else if store.items.isEmpty {
+            ContentUnavailableView {
+                Label("書櫃還是空的", systemImage: "books.vertical")
+            } description: {
+                Text(why)
+            } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass) }
+        } else {
+            ContentUnavailableView("這裡目前沒有東西", systemImage: "tray", description: Text("如果開著「只看手機裡的」，關掉就會看到全部。"))
+        }
+    }
+}

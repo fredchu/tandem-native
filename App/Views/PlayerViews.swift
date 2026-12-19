@@ -1,0 +1,388 @@
+import AVKit
+import SwiftUI
+import TandemKit
+
+// MARK: 迷你播放器
+
+extension View {
+    // 沒在播的時候整條不出現
+    @ViewBuilder func miniPlayer(_ playback: Playback, in space: Namespace.ID) -> some View {
+        if !playback.enabled { self }
+        else { tabViewBottomAccessory(isEnabled: playback.itemID != nil && playback.reading == nil) { MiniPlayer(space: space) } }
+    }
+
+    // 「減少動態效果」時改成淡入
+    @ViewBuilder func grows(from id: Playback.Origin, in space: Namespace.ID, calm: Bool) -> some View {
+        if !calm { navigationTransition(.zoom(sourceID: id, in: space)) }
+        else if #available(iOS 27.0, *) { navigationTransition(.crossFade) }
+        else { self }
+    }
+}
+
+private struct MiniPlayer: View {
+    let space: Namespace.ID
+    @Environment(Playback.self) private var playback
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.openPlayer) private var openPlayer
+
+    var body: some View {
+        if let item = store.items.first(where: { $0.id == playback.itemID }) {
+            HStack(spacing: 12) {
+                Button { openPlayer(.mini) } label: {
+                    HStack(spacing: 10) {
+                        Reel(fill: playback.fraction, size: 28)
+                        Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("正在聽，\(item.title)").accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
+                PlayPause().font(.title3)
+                if placement != .inline {
+                    Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1) // 系統給的高度固定，再大會切掉
+            .contextMenu {
+                Button("看全文", systemImage: "doc.text") { playback.fullText = item.id }
+                RatePicker().pickerStyle(.menu)
+                SleepMenu()
+                Button("停止播放", systemImage: "stop.fill", role: .destructive) { playback.stop() }
+            }
+            .matchedTransitionSource(id: Playback.Origin.mini, in: space)
+        }
+    }
+}
+
+struct PlayPause: View {
+    @Environment(Playback.self) private var playback
+    var body: some View {
+        Button { playback.toggle() } label: {
+            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
+                .frame(minWidth: 30)
+        }
+        .accessibilityLabel(playback.isPlaying ? "暫停" : "播放")
+    }
+}
+
+private struct RatePicker: View {
+    @Environment(Playback.self) private var playback
+    var body: some View {
+        @Bindable var playback = playback
+        Picker("速度", systemImage: "gauge.with.dots.needle.50percent", selection: $playback.rate) {
+            ForEach(Playback.rates, id: \.self) { Text(Playback.rateWords($0)) }
+        }
+    }
+}
+
+private struct SleepChoices: View {
+    @Environment(Playback.self) private var playback
+    var body: some View {
+        ForEach(Playback.sleepMinutes, id: \.self) { m in Button("\(m) 分") { playback.sleep = .at(.now + Double(m) * 60) } }
+        Button("這章唸完") { playback.sleep = .chapterEnd }
+        if playback.sleep != nil { Button("取消定時", systemImage: "xmark", role: .destructive) { playback.sleep = nil } }
+    }
+}
+
+private struct SleepMenu: View {
+    var body: some View { Menu("睡眠定時", systemImage: "moon") { SleepChoices() } }
+}
+
+// MARK: 正在聽
+
+struct NowPlaying: View {
+    @Environment(Playback.self) private var playback
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsChapters = false
+
+    var body: some View {
+        if let item = store.items.first(where: { $0.id == playback.itemID }) {
+            VStack(spacing: 0) {
+                Capsule().fill(palette.tapeDim.opacity(0.6)).frame(width: 36, height: 5).padding(.top, 8).accessibilityHidden(true)
+                header(item).padding(.horizontal, 24).padding(.top, 10)
+                Group {
+                    if playback.cues.isEmpty { BigReels() } else { Sentences() }
+                }
+                .frame(maxHeight: .infinity)
+                TimeBar().padding(.horizontal, 24)
+                Transport().padding(.top, size.isAccessibilitySize ? 4 : 14)
+                extras.padding(.horizontal, 24).padding(.vertical, size.isAccessibilitySize ? 6 : 16)
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3) // 播放鍵與時間永遠要留在畫面上
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .background(palette.tape.ignoresSafeArea())
+            .accessibilityAction(.escape) { dismiss() }
+            .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette) }
+        }
+    }
+
+    private func header(_ item: LibraryItem) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8).foregroundStyle(palette.tapeDim)
+                Text(item.title).font(.title3.weight(.bold)).lineLimit(2)
+                HStack(spacing: 0) {
+                    Text(item.source)
+                    if let chapterWords { Text(" · " + chapterWords).fixedSize() } // 位置不夠時切來源名稱，章次要完整
+                }
+                .font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(1).accessibilityElement(children: .combine)
+            }
+            Spacer(minLength: 12)
+            Menu {
+                Button("看全文", systemImage: "doc.text") { playback.fullText = item.id; dismiss() }
+                Button("存到手機", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true); playback.startDownload(item.id) }
+                Button("移除音檔", systemImage: "trash", role: .destructive) { playback.cancelDownload(item.id) }
+            } label: {
+                Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).frame(width: 44, height: 44).contentShape(.circle)
+            }
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("更多")
+        }
+    }
+
+    private var chapterWords: String? {
+        guard playback.chapters.count > 1, let c = playback.chapter(at: playback.shown) else { return nil }
+        return "第 \(c.id + 1)／\(playback.chapters.count) 章"
+    }
+
+    private var extras: some View {
+        let rate = Menu { RatePicker().pickerStyle(.inline) } label: {
+            Text(Playback.rateWords(playback.rate)).font(.numeral(20, relativeTo: .title3)).frame(maxWidth: .infinity, minHeight: 44)
+        }.accessibilityLabel("速度").accessibilityValue("\(playback.rate.formatted()) 倍")
+        let sleep = Menu { SleepChoices() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: playback.sleep == nil ? "moon" : "moon.fill")
+                if let w = playback.sleepWords { Text(w).font(.footnote.weight(.semibold)).lineLimit(1) }
+            }.frame(maxWidth: .infinity, minHeight: 44)
+        }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords ?? "關")
+        // 系統的按鍵圖示會撐滿整格，所以圖示自己放，透明的系統按鍵蓋在上面接手指
+        let route = Image(systemName: "airplay.audio").accessibilityHidden(true)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .overlay { RoutePicker().accessibilityLabel("輸出裝置") }
+        let list = Button { showsChapters = true } label: {
+            Image(systemName: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
+        }.accessibilityLabel("章節")
+        return Group {
+            if size.isAccessibilitySize {
+                Grid(verticalSpacing: 0) { GridRow { rate; sleep }; GridRow { route; list } }
+            } else {
+                HStack { rate; sleep; route; list }
+            }
+        }
+        .font(.title3).foregroundStyle(palette.tapeInk)
+    }
+}
+
+// 句子跟著聲音走；自己滑開就停住，按一下回來
+private struct Sentences: View {
+    @Environment(Playback.self) private var playback
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var calm
+    @State private var follows = true
+
+    var body: some View {
+        let now = playback.cue(at: playback.shown)?.id
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(playback.cues) { cue in
+                        Button { playback.seek(cue.start); follows = true } label: {
+                            Text(cue.text)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(cue.id == now ? .white : palette.tapeDim.opacity(0.55))
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.leading, 14)
+                                .overlay(alignment: .leading) { if cue.id == now { Rectangle().fill(Palette.red).frame(width: 5) } }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("從這句開始")
+                        .accessibilityAddTraits(cue.id == now ? .isSelected : [])
+                        .id(cue.id)
+                    }
+                }
+                .padding(.horizontal, 24)
+            }
+            .scrollIndicators(.hidden)
+            .onScrollPhaseChange { _, phase in if phase == .interacting { follows = false } }
+            .onChange(of: now) { _, id in if follows || playback.scrub != nil { move(proxy, id) } }
+            .onChange(of: follows) { _, on in if on { move(proxy, now) } }
+            .onAppear { proxy.scrollTo(now, anchor: .center) }
+        }
+        .mask { LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12), .init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+        .overlay(alignment: .bottom) {
+            if !follows {
+                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { follows = true }
+                    .font(.subheadline.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func move(_ proxy: ScrollViewProxy, _ id: Int?) {
+        if calm || playback.scrub != nil { proxy.scrollTo(id, anchor: .center) }
+        else { withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(id, anchor: .center) } }
+    }
+}
+
+// 沒有字幕：章名與一對大捲盤
+private struct BigReels: View {
+    @Environment(Playback.self) private var playback
+    @Environment(\.palette) private var palette
+    var body: some View {
+        VStack(spacing: 24) {
+            HStack(spacing: 28) {
+                TurningReel(fill: playback.fraction, size: 120)
+                TurningReel(fill: 1 - playback.fraction, size: 120)
+            }
+            if let c = playback.chapter(at: playback.shown) {
+                Text(c.title).font(.title2.weight(.bold)).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 24)
+            }
+        }
+    }
+}
+
+private struct TurningReel: View {
+    let fill: Double, size: CGFloat
+    @Environment(Playback.self) private var playback
+    @Environment(\.accessibilityReduceMotion) private var calm
+    var body: some View {
+        TimelineView(.animation(paused: calm || !playback.isPlaying)) { t in
+            Reel(fill: fill, size: size).rotationEffect(.degrees(calm ? 0 : t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) * 60))
+        }
+    }
+}
+
+private struct TimeBar: View {
+    @Environment(Playback.self) private var playback
+    @Environment(\.palette) private var palette
+    var body: some View {
+        VStack(spacing: 2) {
+            if let p = playback.returnPoint {
+                Button("回到剛才的位置 \(Playback.clock(p))", systemImage: "arrow.uturn.backward") { playback.goBack() }
+                    .font(.footnote.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 6)
+                    .task(id: p) { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { playback.forgetReturn() } }
+            }
+            HStack(spacing: 10) {
+                Reel(fill: playback.fraction, size: 26)
+                Slider(value: Binding { playback.shown } set: { playback.moveScrub($0) }, in: 0 ... max(playback.duration, 1)) { Text("時間") }
+                    onEditingChanged: { $0 ? playback.beginScrub() : playback.endScrub() }
+                    .tint(palette.tapeInk)
+                    .accessibilityValue("\(Playback.spokenClock(playback.shown))，全長 \(Playback.spokenClock(playback.duration))")
+                    .accessibilityAdjustableAction { playback.skip($0 == .increment ? 15 : -15) }
+                Reel(fill: 1 - playback.fraction, size: 26)
+            }
+            HStack {
+                Text(Playback.clock(playback.shown))
+                Spacer()
+                Text("−" + Playback.clock(playback.duration - playback.shown))
+            }
+            .font(.numeral(15, relativeTo: .footnote, bold: false)).foregroundStyle(palette.tapeDim).accessibilityHidden(true)
+        }
+    }
+}
+
+// 按一下跳秒，按住跳章
+private struct Transport: View {
+    @Environment(Playback.self) private var playback
+    @State private var taps = 0
+    @State private var held = false
+    var body: some View {
+        HStack(spacing: 36) {
+            skip("倒轉 15 秒", "gobackward.15", -15, chapter: -1, "上一章")
+            PlayPause()
+                .font(.system(size: 34, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 76, height: 76).background(Palette.redKey, in: .circle).contentShape(.circle)
+                .buttonStyle(.plain).accessibilityIdentifier("player.play")
+            skip("快轉 30 秒", "goforward.30", 30, chapter: 1, "下一章")
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+    }
+
+    private func skip(_ name: String, _ icon: String, _ d: Double, chapter: Int, _ chapterName: String) -> some View {
+        Button {
+            if held { held = false; return }
+            taps += 1
+            playback.skip(d)
+        } label: { Image(systemName: icon).font(.system(size: 30)).frame(width: 60, height: 60).contentShape(.rect) }
+            .buttonStyle(.plain)
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in held = true; taps += 1; playback.step(chapter: chapter) })
+            .accessibilityLabel(name).accessibilityIdentifier("player.skip\(Int(d))")
+            .accessibilityAction(named: chapterName) { playback.step(chapter: chapter) }
+    }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .clear; v.activeTintColor = .clear
+        return v
+    }
+    func updateUIView(_: AVRoutePickerView, context: Context) {}
+}
+
+private struct ChapterList: View {
+    @Environment(Playback.self) private var playback
+    @Environment(\.palette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List(playback.chapters) { c in
+                Button { playback.seek(c.start); dismiss() } label: {
+                    HStack(spacing: 12) {
+                        Text("\(c.id + 1)").font(.numeral(17)).foregroundStyle(palette.tapeDim).frame(minWidth: 24, alignment: .trailing)
+                        Text(c.title).foregroundStyle(.white)
+                        Spacer(minLength: 0)
+                        if c.id == playback.chapter(at: playback.elapsed)?.id { StateMark(kind: .playing).foregroundStyle(palette.tapeInk) }
+                        Text(Playback.clock(c.start)).font(.numeral(15, bold: false)).foregroundStyle(palette.tapeDim)
+                    }
+                }
+                .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+            }
+            .listStyle(.plain)
+            .tapeBackground()
+            .navigationTitle("章節").toolbarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: 清單上的播放鍵
+
+struct RowPlay: View {
+    let item: LibraryItem
+    @Environment(Playback.self) private var playback
+    @Environment(\.palette) private var palette
+    var body: some View {
+        if playback.enabled, item.audioDuration != nil {
+            let mine = playback.isCurrent(item.id)
+            Group {
+                if let done = playback.downloads[item.id] {
+                    Button { playback.cancelDownload(item.id) } label: {
+                        ProgressView(value: done).progressViewStyle(.circular).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("正在下載音檔，按一下取消")
+                } else {
+                    Button { mine ? playback.toggle() : playback.play(item) } label: {
+                        Image(systemName: mine && playback.isPlaying ? "pause.fill" : "play.fill")
+                            .contentTransition(.symbolEffect(.replace)).frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel(mine && playback.isPlaying ? "暫停 \(item.title)" : "播放 \(item.title)")
+                }
+            }
+            .buttonStyle(.borderless)
+            .tint(palette.tapeInk)
+            .accessibilityIdentifier("row.play")
+        }
+    }
+}
