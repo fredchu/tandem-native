@@ -6,7 +6,24 @@ struct Position: Codable, Equatable, Sendable {
   var off: Int?, ctx: String?, cue: Int?, sec: Double?, frac: Double?, all: Double?
   var at: Int64
 }
-struct Catalog: Decodable { let items: [Entry] }
+struct Catalog: Decodable {
+  private struct Row: Decodable {
+    struct Key: Decodable { let id:String }
+    let entry:Entry?, id:String?
+    init(from decoder: Decoder) throws {
+      entry = try? Entry(from:decoder)
+      id = try? Key(from:decoder).id
+    }
+  }
+  private enum Keys: CodingKey { case items }
+  let items:[Entry], rejected:Set<String>
+  init(from decoder: Decoder) throws {
+    let rows = try decoder.container(keyedBy:Keys.self).decode([Row].self,forKey:.items)
+    items = rows.compactMap(\.entry)
+    rejected = Set(rows.filter { $0.entry == nil }.compactMap(\.id))
+    if rows.contains(where:{ $0.id == nil }) { throw HTTPFailure(code:422) }
+  }
+}
 struct Entry: Codable, Sendable {
   struct Audio: Codable { var duration: Double? }
   var id: String, kind: ItemKind, title: String, author: String?, source: String
@@ -63,8 +80,18 @@ struct Disk: Sendable {
   }
   func load() throws -> [Record] {
     try queue.read { db in
-      try Data.fetchAll(db, sql: "SELECT data FROM library ORDER BY rowid").map {
-        try JSONDecoder().decode(Record.self, from: $0)
+      try Row.fetchAll(db, sql: "SELECT id,data FROM library ORDER BY rowid").compactMap { row in
+        let data:Data = row["data"]
+        let id:String = row["id"]
+        let decoder = JSONDecoder()
+        if let record = try? decoder.decode(Record.self,from:data), record.entry.id == id { return record }
+        // 舊格式只補缺少的欄位。保留未能復原的原始列，供下次同步重抓。
+        guard var json = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { return nil }
+        let defaults:[String:Any] = ["visible":true,"dead":false,"pinned":false,"images":"none","text":"none"]
+        json.merge(defaults) { old,_ in old }
+        guard let bytes = try? JSONSerialization.data(withJSONObject:json),
+          let record = try? decoder.decode(Record.self,from:bytes),record.entry.id == id else { return nil }
+        return record
       }
     }
   }

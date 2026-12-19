@@ -36,7 +36,7 @@ public final class LibraryStore {
       status.phase = .idle
     }
     do {
-      if !isLoaded {
+      if disk == nil {
         let (db, rows) = try await Task.detached {
           let db = try Disk(root: env.root)
           return (db, try db.load())
@@ -47,8 +47,9 @@ public final class LibraryStore {
         isLoaded = true
       }
       status.phase = .library
-      let entries = try JSONDecoder().decode(Catalog.self, from: await fetch("/api/library")).items
-      status.link = .online
+      let catalog = try JSONDecoder().decode(Catalog.self, from: await fetch("/api/library"))
+      let entries = catalog.items + catalog.rejected.compactMap { records[$0]?.entry }
+      status.link = catalog.rejected.isEmpty ? .online : .serverError
       guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
         entries.allSatisfy({
           $0.id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
@@ -56,8 +57,10 @@ public final class LibraryStore {
       else { return }
       try await reconcile(entries)
     } catch {
-      status.link =
-        [401, 403].contains((error as? HTTPFailure)?.code ?? 0) ? .unauthorized : .offline
+      isLoaded = true
+      if [401,403].contains((error as? HTTPFailure)?.code ?? 0) { status.link = .unauthorized }
+      else if error is URLError { status.link = .offline }
+      else { status.link = .serverError }
     }
   }
 
@@ -137,7 +140,7 @@ public final class LibraryStore {
     guard var row = records[id] else { return }
     change(&row)
     do { try disk?.save([row]) } catch {
-      status.link = .offline
+      status.link = .serverError
       return
     }
     records[id] = row

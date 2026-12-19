@@ -59,7 +59,7 @@ public struct SyncStatus: Equatable, Sendable {
         case texts(done: Int, total: Int)
         case images(done: Int, total: Int)
     }
-    public enum Link: Equatable, Sendable { case unknown, online, offline, unauthorized }
+    public enum Link: Equatable, Sendable { case unknown, online, offline, unauthorized, serverError }
 
     public var phase: Phase = .idle
     public var link: Link = .unknown
