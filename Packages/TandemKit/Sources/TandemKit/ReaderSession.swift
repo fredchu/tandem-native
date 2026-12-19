@@ -16,6 +16,8 @@ public final class ReaderSession {
   public private(set) var isReady = false
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
+  public var onSelection: (@MainActor (ReaderSelection, SelectionAction) -> Void)?
+  public var onMarkTap: (@MainActor (ReaderMark) -> Void)?
   public var onTap: (@MainActor (ReaderTap) -> Void)?
   public var onScroll: (@MainActor (ReaderScroll) -> Void)?
 
