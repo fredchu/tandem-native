@@ -114,6 +114,7 @@ public final class LibraryStore {
       try await reconcile(entries)
       await flush(alive: true)
       retryDownloads()
+      await alignMarks()
       startFill()
     } catch {
       isLoaded = true
@@ -862,6 +863,7 @@ extension LibraryStore {
       if stopped { return }
       if let trouble = await flushSettings() { judge(trouble); return }
       if let trouble = await flushMarks() { judge(trouble); return }
+      await alignMarks()
     }
   }
   private func waitingToSend() -> [String] {
