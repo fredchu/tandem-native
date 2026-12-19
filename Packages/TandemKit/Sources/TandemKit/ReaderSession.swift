@@ -39,6 +39,8 @@ public final class ReaderSession {
   @ObservationIgnored private var style: ReaderStyle?
   @ObservationIgnored private var asked: (script: String, arguments: [String: Any])?
   @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
+  private struct FailedSave { let local: Position? }
+  @ObservationIgnored private var failedSave: FailedSave?
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
   @ObservationIgnored private var lastPush = Date.distantPast
   @ObservationIgnored private var closed = false
@@ -209,6 +211,7 @@ public final class ReaderSession {
       chapter = p.ch
       show(overall: p.all ?? 0)
       if message["user"] as? Bool == true {
+        failedSave = nil  // 使用者已經移到新位置
         moved = true
         save()
         // 停下來就存本機；送出去最多二十秒一次，離開時再送一次。
@@ -257,11 +260,21 @@ public final class ReaderSession {
 
   private func save() {
     guard moved, let position, let store else { return }
+    let local = store.records[id]?.local
+    if let failedSave, failedSave.local != local {
+      self.failedSave = nil
+      moved = false  // 補存前已有其他寫入，保留後來的進度
+      return
+    }
+    failedSave = nil
     if store.playback.owns(id) {
       moved = false  // 播放器負責進度，暫停後也不要補寫這次捲動
       return
     }
-    guard store.read(id, position) else { return }
+    guard store.read(id, position) else {
+      failedSave = FailedSave(local: local)
+      return
+    }
     moved = false
     store.playback.follow(id, position)
   }

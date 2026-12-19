@@ -171,7 +171,7 @@ extension LibraryStore {
   }
 
   // 由現有的換版鏈找到新編號。即使在書目提交後中斷，重開也會補搬。
-  func moveMarks() throws {
+  func moveMarks(skipUnreadable: Bool = false) throws {
     guard let disk else { return }
     for old in records.values where old.successor != nil {
       let source = old.entry.id
@@ -180,7 +180,11 @@ extension LibraryStore {
       try moveSetting(from: source, to: id)
       guard !annotations.moved.contains(source) else { continue }
       var queue = annotations.queue
-      guard let previous = try? localMarks(source) else { continue }
+      let previous: [ReaderMark]
+      do { previous = try localMarks(source) } catch {
+        if skipUnreadable { continue }
+        throw error
+      }
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
@@ -191,12 +195,30 @@ extension LibraryStore {
         queue.failed[i].origin = queue.failed[i].origin ?? source
         queue.failed[i].mark.item = id
       }
-      guard var list = try? localMarks(id) else { continue }
+      var list: [ReaderMark]
+      do { list = try localMarks(id) } catch {
+        if skipUnreadable { continue }
+        throw error
+      }
       let known = Set(list.map(\.id))
       for var mark in previous where !known.contains(mark.id) {
         mark.item = id
         list.append(mark)
       }
+      // 新版可能已先抓到舊備註。保留重新定位的座標，套用最後一次本機操作。
+      var latest = [String: MarkWrite]()
+      for op in queue.failed + queue.pending where op.mark.item == id {
+        latest[op.mark.id] = op
+      }
+      list = list.compactMap { mark in
+        guard let op = latest.removeValue(forKey: mark.id) else { return mark }
+        guard !op.delete else { return nil }
+        var aligned = mark
+        aligned.note = op.mark.note
+        aligned.updated = op.mark.updated
+        return aligned
+      }
+      list += latest.values.filter { !$0.delete }.map(\.mark)
       let moved = Self.ordered(list)
       try disk.queue.write { db in
         try Disk.set(db, "markQueue", queue)

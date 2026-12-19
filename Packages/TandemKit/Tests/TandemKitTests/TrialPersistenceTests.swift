@@ -158,3 +158,109 @@ extension TrialMarkPersistenceTests {
     }
   }
 }
+
+import Synchronization
+
+extension PlaybackTests {
+  @Test func probeStaleClose() async throws {
+    let s = await store()
+    let p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.run(2)
+    p.toggle()
+    try #require(at(s)?.sec == 2)
+    let session = try await s.openReader("a")
+    let bridge = try #require(session.webView.navigationDelegate as? LocalReader)
+    try await blockProgress(s, true)
+    bridge.received?(["user": true, "position": ["ch": 0, "off": 70, "all": 0.7, "sec": 14, "at": 1234] as [String: Any]])
+    try #require(at(s)?.sec == 2 && session.overall == 0.7)
+    try await blockProgress(s, false)
+    p.toggle()
+    await wait { p.phase == .playing }
+    fake.run(4)
+    p.toggle()
+    try #require(at(s)?.sec == 6)
+    await session.close()
+    let reopened = f.store(player: FakePlayer())
+    try await reopened.open()
+    #expect(at(reopened)?.sec == 6)
+    #expect(p.elapsed == 6)
+  }
+
+  @Test func probeRetryRate() async throws {
+    let s = await store()
+    let p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    let n = Mutex(0)
+    let disk = try #require(s.disk)
+    try await disk.queue.write { db in
+      db.add(function: DatabaseFunction("attempted", argumentCount: 0) { _ in
+        n.withLock { $0 += 1 }
+        return 1
+      })
+      try db.execute(sql: "CREATE TEMP TRIGGER countRetries BEFORE INSERT ON library WHEN NEW.id='a' BEGIN SELECT attempted(); SELECT RAISE(ABORT,'full'); END")
+    }
+    try await Task.sleep(for: .milliseconds(10200))
+    fake.run(2)
+    let count = n.withLock { $0 }
+    #expect(count == 1)
+  }
+}
+
+extension TrialMarkPersistenceTests {
+
+  @Test func probeLostEdit() async throws {
+    let first = f.store(player: FakePlayer())
+    await first.refresh()
+    let mark = ReaderMark(id: "same", item: "1", ch: 0, start: 0, end: 2, quote: "內文", note: "舊版備註", color: "line", updated: 1000)
+    let initial = try JSONEncoder().encode([mark])
+    first.fetch = { _ in initial }
+    await first.refreshMarks("1", false)
+    try first.editMark(mark, note: "新版備註")
+    let s = f.store(player: FakePlayer())
+    try await s.open()
+    let disk = try #require(s.disk)
+    try #require(s.update("1") { $0.successor = "2" })
+    try await disk.queue.write { db in
+      try db.execute(sql: "CREATE TEMP VIEW meta AS SELECT key, CASE WHEN key='marks/1' THEN abs(-9223372036854775808) ELSE data END AS data FROM main.meta")
+    }
+    #expect(throws: DatabaseError.self) { try s.moveMarks() }
+    try await disk.queue.write { try $0.execute(sql: "DROP VIEW temp.meta") }
+    var remote = mark
+    remote.item = "2"
+    remote.note = "舊版備註"
+
+    let bytes = try JSONEncoder().encode([remote])
+    s.fetch = { _ in bytes }
+    await s.refreshMarks("2", false)
+    try s.moveMarks()
+    let reopened = f.store(player: FakePlayer())
+    try await reopened.open()
+    #expect(reopened.marks(for: "2").first?.note == "新版備註")
+    #expect(reopened.marks(for: "1").isEmpty)
+    #expect(reopened.annotations.queue.pending.first?.mark.note == "新版備註")
+  }
+}
+
+extension TrialMarkPersistenceTests {
+  @Test func offlineDeletionStaysDeleted() async throws {
+    let s = f.store(player: FakePlayer())
+    await s.refresh()
+    let mark = try s.addMark("1", selection: selection)
+    try s.deleteMark(mark)
+    var remote = mark
+    remote.item = "2"
+    let bytes = try JSONEncoder().encode([remote])
+    s.fetch = { _ in bytes }
+    await s.refreshMarks("2", false)
+    try #require(s.marks(for: "2") == [remote])
+    try #require(s.update("1") { $0.successor = "2" })
+    try s.moveMarks()
+    let reopened = f.store(player: FakePlayer())
+    try await reopened.open()
+    #expect(reopened.marks(for: "2").isEmpty)
+    #expect(reopened.annotations.queue.pending.last?.delete == true)
+  }
+}
