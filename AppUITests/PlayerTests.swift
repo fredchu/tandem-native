@@ -344,4 +344,22 @@ nonisolated final class PlayerTests: XCTestCase {
         XCTAssertTrue(app.buttons["存音檔到手機"].firstMatch.waitForExistence(timeout: 4), "移除後只少音檔，文字仍留著")
         XCTAssertTrue(app.buttons["不用一直留著"].firstMatch.exists)
     }
+
+    // 回到主畫面，播放位置要繼續前進
+    @MainActor func testKeepsGoingInBackground() async throws {
+        try await openBook("港邊的一日")
+        let app = self.app
+        app.buttons["播放 港邊的一日"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["mini.open"].waitForExistence(timeout: 5))
+        app.buttons["mini.open"].tap()
+        XCTAssertTrue(playKey.waitForExistence(timeout: 5))
+        sleep(2)
+        let before = seconds
+        XCUIDevice.shared.press(.home)
+        sleep(12)
+        app.activate()
+        XCTAssertTrue(playKey.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(seconds, before + 10)
+        XCTAssertEqual(playKey.label, "暫停")
+    }
 }

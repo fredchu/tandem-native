@@ -29,9 +29,11 @@ struct StatusLine: View {
 
 enum Space {
     static let tight: Int64 = 500_000_000 // 剩不到這麼多就先講，圖多的文章一篇就要好幾 MB
+    static let gone: Int64 = 50_000_000 // 剩這麼少，連一篇都可能存不進去
     @concurrent static func free() async -> Int64? {
         #if DEBUG
         if CommandLine.arguments.contains("-lowSpace") { return 300_000_000 }
+        if CommandLine.arguments.contains("-noSpace") { return 10_000_000 }
         #endif
         let values = try? URL.homeDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage

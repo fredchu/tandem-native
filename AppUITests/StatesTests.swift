@@ -128,4 +128,18 @@ nonisolated final class StatesTests: XCTestCase {
         for _ in 0 ..< 5 where !app.staticTexts["手機還剩"].exists { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(app.staticTexts["手機還剩"].exists)
     }
+
+    // 手機滿了才打不開：要叫人騰空間，不是叫人等網路
+    @MainActor func testNoSpaceReaderSaysWhy() throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        launch(server.url, ["-noSpace", "-readerError", "notOnDevice"])
+        app.tabBars.buttons["書"].tap()
+        let book = app.buttons.matching(NSPredicate(format: "label CONTAINS '霧中的書'")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 15))
+        book.tap()
+        XCTAssertTrue(text("手機沒有空間了").waitForExistence(timeout: 5))
+        shot("stateReaderFull")
+        XCTAssertFalse(app.buttons["有網路時幫我存"].exists, "空間滿了，有網路也存不進來")
+        XCTAssertTrue(app.buttons["再試一次"].isHittable)
+    }
 }

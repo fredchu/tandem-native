@@ -322,6 +322,7 @@ private struct ReaderProblem: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var promised = false
+    @State private var full = false
 
     var body: some View {
         ContentUnavailableView {
@@ -332,7 +333,7 @@ private struct ReaderProblem: View {
         } actions: {
             switch error {
             case .notOnDevice:
-                if !promised { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
+                if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
                 Button("再試一次", action: retry).buttonStyle(.glass)
             case .missing:
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
@@ -341,6 +342,7 @@ private struct ReaderProblem: View {
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             }
         }
+        .task { full = (await Space.free() ?? .max) < Space.gone }
     }
 
     private var title: String {
@@ -353,11 +355,12 @@ private struct ReaderProblem: View {
     private var detail: String {
         switch error {
         case .notOnDevice:
-            switch store.status.link {
+            if full { "手機沒有空間了，存不進來。騰出一些空間再試一次。" }
+            else { switch store.status.link {
             case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
             case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
             default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
-            }
+            } }
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
