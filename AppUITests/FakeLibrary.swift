@@ -9,6 +9,9 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake")
     private var extra = 0
+    private var progress: [String: Any]?
+    private var written = 0
+    static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
     private var counts: [Int]
 
     init(counts: [Int] = [300, 200, 120, 60, 30]) throws {
@@ -18,9 +21,12 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
             guard let self else { return }
             c.start(queue: queue)
             c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                let text = String(decoding: data ?? Data(), as: UTF8.self), words = text.split(separator: " ", maxSplits: 2).map(String.init)
+                let path = words.count > 1 ? words[1] : ""
+                if words.first == "PUT" { self.written += 1 }
+                let gone = path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
                 let body = self.reply(path)
-                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let head = "HTTP/1.1 \(gone ? "503 Service Unavailable" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 c.send(content: Data(head.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
                 c.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in c.cancel() } // 等對方收完再關
             }
@@ -31,21 +37,27 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         guard ready.wait(timeout: .now() + 5) == .success else { throw CocoaError(.featureUnsupported) }
     }
     func grow(_ n: Int) { queue.sync { extra = n } }
+    func read(on other: [String: Any]) { queue.sync { progress = other } } // 另一台讀到哪裡
+    var writes: Int { queue.sync { written } }
     func stop() { listener.cancel() }
 
     private func reply(_ path: String) -> Data {
         let p = path.split(separator: "/").map(String.init)
         let out: Any = switch p.dropFirst().first {
         case "library": ["items": items()]
+        case "item" where p.last == Self.book: ["id": Self.book, "kind": "epub", "title": "霧中的書", "lang": "zh", "chapters": (1 ... 3).map { ["title": "第 \($0) 段路", "chars": 600] }]
+        case "doc": ["html": String(repeating: "<p>霧裡只看得見前面三步。</p>", count: 40), "styles": [String](), "inline": "", "bodyClass": ""]
+        case "progress": p.last == "history" ? [Any]() : progress ?? NSNull()
         case "item": ["id": p.last!, "kind": "md", "lang": "zh", "chapters": [["title": "章", "chars": 100]]]
         case "md": ["html": String(repeating: "<p>內文</p>", count: 40)]
         case "marks": [Any]()
         default: [String: Any]()
         }
-        return try! JSONSerialization.data(withJSONObject: out)
+        return try! JSONSerialization.data(withJSONObject: out, options: .fragmentsAllowed)
     }
     private func items() -> [[String: Any]] {
-        (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
+        [["id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"]]
+            + (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
     }
     private func item(_ s: Int, _ k: Int, new: Bool) -> [String: Any] {
         let day = Calendar.current.date(byAdding: .day, value: new ? 0 : -1 - k / 3, to: .now)!.formatted(.iso8601.year().month().day())

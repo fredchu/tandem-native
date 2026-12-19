@@ -104,6 +104,20 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 3), "關掉圖片要回到同一篇")
     }
 
+    // 內文的圖存進手機、顯示、點開、關掉。示範書庫要有一篇帶本機圖片的文章
+    @MainActor func testPictureInArticle() async throws {
+        try await launch()
+        let (data, _) = try await URLSession.shared.data(from: URL(string: Self.server + "/api/library")!)
+        try XCTSkipUnless(String(decoding: data, as: UTF8.self).contains("有圖的一篇"), "示範書庫沒有本機圖片")
+        open("有圖的一篇")
+        sleep(3)
+        shot("readerPicture")
+        app.webViews.images["海"].tap()
+        XCTAssertTrue(app.images["圖片"].waitForExistence(timeout: 3))
+        app.buttons["關閉"].tap()
+        XCTAssertTrue(app.webViews.images["海"].waitForExistence(timeout: 3))
+    }
+
     @MainActor func testLandscape() async throws {
         try await launch()
         open("港邊的一日")
@@ -217,6 +231,48 @@ nonisolated final class ReaderTests: XCTestCase {
         shot("readerConflict")
         jump.tap()
         XCTAssertTrue(status.waitLabel("10%"), status.label)
+    }
+
+    // 另一台讀到還沒存、現在又抓不到的那一章：按「跳過去」要看得到說明，不可以又跳出同一個詢問
+    @MainActor func testJumpToMissingChapterShowsWhy() async throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        try await launch(["-writes"], server: server.url)
+        open("霧中的書")
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        sleep(1)
+        app.webViews.firstMatch.tap() // 叫回上下列
+        XCTAssertTrue(status.waitLabel("第 1／3 章"))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
+        sleep(3)
+        let before = server.writes
+        server.read(on: ["ch": 2, "frac": 0.2, "all": 0.75, "at": Int(Date().timeIntervalSince1970 * 1000) + 5000])
+        row("霧中的書").tap()
+        XCTAssertTrue(app.alerts.buttons["跳過去"].waitForExistence(timeout: 10))
+        app.alerts.buttons["跳過去"].tap()
+        let why = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '還沒存進手機' OR label CONTAINS '打不開'")).firstMatch
+        XCTAssertTrue(why.waitForExistence(timeout: 10))
+        sleep(2)
+        shot("readerConflictMissing")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "詢問又跳出來，蓋住說明")
+        XCTAssertTrue(status.label.contains("第 1／3 章"), status.label)
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        sleep(2)
+        XCTAssertEqual(server.writes, before, "還沒決定就送出了進度")
+
+        // 下次打開再問；這次選「留在這裡」要走得掉，才送出這台的進度
+        if !app.buttons["目錄"].exists { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
+        row("霧中的書").tap()
+        XCTAssertTrue(app.alerts.buttons["留在這裡"].waitForExistence(timeout: 10), "下次打開要再問")
+        XCTAssertEqual(server.writes, before)
+        app.alerts.buttons["留在這裡"].tap()
+        sleep(3)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(status.label.contains("第 1／3 章"), status.label)
+        XCTAssertGreaterThan(server.writes, before)
     }
 }
 

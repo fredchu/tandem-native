@@ -28,6 +28,7 @@ private struct ReaderPage: View {
     @State private var attempt = 0
     @State private var bars = true
     @State private var ended = false
+    @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
     @State private var panel: ReaderPanel.Tab?
     @State private var image: ZoomedImage?
@@ -63,8 +64,8 @@ private struct ReaderPage: View {
         .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice { failure = nil; attempt += 1 } }
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
         .fullScreenCover(item: $image) { ZoomView(url: $0.url) }
-        .alert("另一台讀到別的地方", isPresented: .constant(session?.isReady == true && session?.conflict != nil), presenting: session?.conflict) { _ in
-            Button("跳過去") { session?.resolve(.there) }
+        .alert("另一台讀到別的地方", isPresented: .constant(session?.isReady == true && session?.conflict != nil && !jumped), presenting: session?.conflict) { _ in
+            Button("跳過去") { jumped = true; session?.resolve(.there) }
             Button("留在這裡", role: .cancel) { session?.resolve(.here) }
         } message: { c in
             Text("\(c.at.formatted(.relative(presentation: .named)))讀到\(c.chapterTitle.isEmpty || session?.chapters.count == 1 ? "" : "「\(c.chapterTitle)」，")全部的 \(Int((c.overall * 100).rounded()))%。要跳過去嗎？")
@@ -264,7 +265,7 @@ private struct ReaderProblem: View {
     }
     private var detail: String {
         switch error {
-        case .notOnDevice: store.status.link == .offline ? "現在沒有網路。可以先記下來，有網路時自動存好。" : "現在抓不到內容。可以先記下來，抓得到時自動存好。"
+        case .notOnDevice: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }
