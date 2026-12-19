@@ -25,12 +25,14 @@ struct Stripes: View {
 }
 
 // 狀態記號：形狀先於顏色，都用目前的前景色
-enum StateMarkKind {
-    case playing, paused, saving, saved, noNetwork, error, idle
+enum StateMarkKind: CaseIterable {
+    case playing, paused, backgroundPaused, preparing, saving, saved, noNetwork, error, idle
     var label: String {
         switch self {
         case .playing: "播放中"
         case .paused: "暫停"
+        case .backgroundPaused: "背景暫停"
+        case .preparing: "準備中"
         case .saving: "正在存到手機"
         case .saved: "已存手機"
         case .noNetwork: "沒有網路"
@@ -56,7 +58,11 @@ struct StateMark: View {
             case .paused:
                 ctx.stroke(Path(ellipseIn: r), with: .foreground, style: line)
                 ctx.fill(Path(ellipseIn: r.insetBy(dx: r.width * 0.3, dy: r.height * 0.3)), with: .foreground)
-            case .saving:
+            case .backgroundPaused:
+                ctx.stroke(Path(ellipseIn: r), with: .foreground, style: line)
+                ctx.clip(to: Path(CGRect(x: r.minX, y: r.minY, width: r.width / 2, height: r.height)))
+                ctx.fill(Path(ellipseIn: r), with: .foreground)
+            case .preparing, .saving:
                 ctx.stroke(Path(ellipseIn: r), with: .foreground, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
             case .saved:
                 ctx.stroke(Path(r), with: .foreground, style: line)

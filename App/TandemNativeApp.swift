@@ -5,19 +5,22 @@ import TandemKit
 struct TandemNativeApp: App {
     @State private var store = Self.makeStore()
     @State private var settings = AppSettings(defaults: Self.defaults)
-    @State private var appearance = SystemAppearance()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            Group {
+                #if DEBUG
+                if CommandLine.arguments.contains("-gallery") { ThemeGallery() }
+                else { RootView() }
+                #else
+                RootView()
+                #endif
+            }
                 .environment(store)
                 .environment(settings)
-                .environment(appearance)
-                .environment(\.palette, Palette(settings.themeID(systemDark: appearance.isDark)))
+                .modifier(ShelfAppearance(settings: settings))
                 .environment(\.locale, Locale(identifier: "zh_TW"))
-                .background(AppearanceReader(appearance: appearance))
-                .preferredColorScheme(.dark) // 外框永遠是深褐，系統元件跟著用深色外觀
                 .task { store.start() }
         }
         .onChange(of: phase) { _, new in
@@ -47,31 +50,14 @@ struct TandemNativeApp: App {
     }
 }
 
-// App 自己固定用深色外觀，所以系統目前是淺是深要從視窗場景讀
-@Observable
-final class SystemAppearance { var isDark = false }
+// 在外框套用深色之前讀取系統外觀，讓內文和設定仍可跟隨系統。
+private struct ShelfAppearance: ViewModifier {
+    let settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
 
-private struct AppearanceReader: UIViewRepresentable {
-    let appearance: SystemAppearance
-    func makeUIView(context: Context) -> Probe { Probe(appearance) }
-    func updateUIView(_ view: Probe, context: Context) {}
-
-    final class Probe: UIView {
-        private let appearance: SystemAppearance
-        private var token: UITraitChangeRegistration?
-        init(_ a: SystemAppearance) { appearance = a; super.init(frame: .zero); isUserInteractionEnabled = false }
-        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard let scene = window?.windowScene else { return }
-            read(scene)
-            if token == nil {
-                token = scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (s: UIWindowScene, _) in self?.read(s) }
-            }
-        }
-        private func read(_ scene: UIWindowScene) {
-            let dark = scene.traitCollection.userInterfaceStyle == .dark
-            if appearance.isDark != dark { appearance.isDark = dark }
-        }
+    func body(content: Content) -> some View {
+        content
+            .environment(\.palette, Palette(settings.themeID(systemDark: scheme == .dark)))
+            .environment(\.colorScheme, .dark)
     }
 }
