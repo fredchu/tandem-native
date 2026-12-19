@@ -336,6 +336,7 @@ public final class LibraryStore {
     }
     if next != records || items.map(\.id) != entries.map(\.id) {
       publish(rows.compactMap { next[$0] })
+      playback.moveOn()
     }
     try moveMarks()
     if !moves.isEmpty { resumeDownloads() }
@@ -495,6 +496,8 @@ public final class LibraryStore {
         ch: value == 0 ? 0 : max(0, row.item.chapters - 1), frac: value, all: value,
         at: Int64(Date().timeIntervalSince1970 * 1000))
     }
+    // 聲音也要跟著，不然再按播放會從舊位置接，又把剛標的蓋掉。
+    if value == 0 || !playback.owns(id), let p = records[id]?.local { playback.follow(id, p) }
   }
 }
 extension LibraryStore {
