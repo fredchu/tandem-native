@@ -53,8 +53,11 @@ struct MarkEditor: View {
                         .padding(.leading, 12)
                         .overlay(alignment: .leading) { Rectangle().fill(Palette.yellow).frame(width: 3) }
                 }
+                .listRowBackground(palette.field)
                 Section {
                     TextEditor(text: $text)
+                        .scrollContentBackground(.hidden)
+                        .foregroundStyle(palette.ink)
                         .focused($focus)
                         .frame(minHeight: 120)
                         .accessibilityLabel("備註")
@@ -63,8 +66,9 @@ struct MarkEditor: View {
                 } footer: {
                     Text("不填備註就只保留畫線。").foregroundStyle(palette.ink2)
                 }
+                .listRowBackground(palette.field)
                 if draft.mark != nil {
-                    Button("擦掉畫線", role: .destructive) { save(erase: true) }
+                    Button("擦掉畫線", role: .destructive) { save(erase: true) }.listRowBackground(palette.field)
                 }
             }
             .scrollContentBackground(.hidden)

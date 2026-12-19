@@ -5,9 +5,6 @@ struct DisplaySettings: View {
     let item: LibraryItem
     @Environment(\.palette) private var palette
 
-    private var rowBackground: some View {
-        palette.card.overlay(palette.ink.opacity(0.06))
-    }
     @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @State private var failed = false
@@ -15,7 +12,7 @@ struct DisplaySettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
-            ThemePickers().listRowBackground(rowBackground)
+            ThemePickers().listRowBackground(palette.field)
             Section {
                 Stepper(value: $settings.fontSize, in: 13 ... 30) { LabeledContent("字級") { Text("\(Int(settings.fontSize))").font(.numeral(17, relativeTo: .body)).foregroundStyle(palette.ink2) } }
                     .accessibilityValue("\(Int(settings.fontSize))").accessibilityIdentifier("字級")
@@ -32,7 +29,7 @@ struct DisplaySettings: View {
                     Text("左右對齊").tag("justify")
                 }
             } header: { Text("文字").foregroundStyle(palette.ink2) }
-            .listRowBackground(rowBackground)
+            .listRowBackground(palette.field)
             Section {
                 Picker("閱讀方式", selection: $settings.typography.layout) {
                     Text("捲動").tag("scroll")
@@ -56,7 +53,7 @@ struct DisplaySettings: View {
                     catch { failed = true }
                 }))
             } header: { Text("版面").foregroundStyle(palette.ink2) }
-            .listRowBackground(rowBackground)
+            .listRowBackground(palette.field)
         }
         .foregroundStyle(palette.ink)
         .alert("設定沒存到手機", isPresented: $failed) { Button("知道了") {} }
