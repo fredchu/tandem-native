@@ -7,7 +7,10 @@ public final class LibraryStore {
   public private(set) var items: [LibraryItem] = []
   public private(set) var isLoaded = false
   public private(set) var status = SyncStatus()
+  public let playback: PlaybackController
   @ObservationIgnored var records: [String: Record] = [:]
+  let annotations = Annotations()
+  @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
   @ObservationIgnored var fetch: @Sendable (String) async throws -> Data = { _ in
@@ -35,20 +38,31 @@ public final class LibraryStore {
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
-  public init(environment: TandemEnvironment) {
+  public convenience init(environment: TandemEnvironment) {
+    self.init(environment: environment, player: nil)
+  }
+  init(environment: TandemEnvironment, player: (any SoundPlayer)?) {
+    playback = PlaybackController(player: player)
     env = environment
     put = { path, body in _ = try await Transport.send(environment, path, body) }
     fetch = { try await Transport.send(environment, $0) }
+    playback.store = self
   }
-  private init(items: [LibraryItem], status: SyncStatus) {
+  private init(
+    items: [LibraryItem], status: SyncStatus,
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter])
+  ) {
+    playback = PlaybackController(preview: (items, audio))
     self.items = items
     self.status = status
     isLoaded = true
   }
-  public static func preview(_ items: [LibraryItem], status: SyncStatus = SyncStatus())
-    -> LibraryStore
-  {
-    LibraryStore(items: items, status: status)
+  /// audio：示範用的字幕與章節。播放時不出聲，時間照樣往前走。
+  public static func preview(
+    _ items: [LibraryItem], status: SyncStatus = SyncStatus(),
+    audio: @escaping (LibraryItem) -> (cues: [PlaybackController.Cue], chapters: [PlaybackController.Chapter]) = { _ in ([], []) }
+  ) -> LibraryStore {
+    LibraryStore(items: items, status: status, audio: audio)
   }
   public func start() {
     if monitor == nil, env != nil {
@@ -140,11 +154,14 @@ public final class LibraryStore {
       let db = try Disk(root: root)
       return (db, try await db.load())
     }.value
+    try annotations.load(db)
     disk = db
     policy = try db.read("policy") ?? policy
     status.lastSuccess = try db.read("sync")
     publish(rows)
+    try moveMarks()
     isLoaded = true
+    playback.restore()
     checker = Task {
       let (texts, pictures) = await Task.detached(priority: .utility) {
         var texts = [String: String]()
@@ -252,6 +269,7 @@ public final class LibraryStore {
     if next != records || items.map(\.id) != entries.map(\.id) {
       publish(rows.compactMap { next[$0] })
     }
+    try moveMarks()
     status.lastSuccess = now
     if !paused && deferred.isEmpty {
       for id in absent {
@@ -334,10 +352,10 @@ public final class LibraryStore {
     }
     return item
   }
-  private func counts() {
+  func counts() {
     var next = status
-    next.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
-    next.deadWrites = records.values.filter(\.dead).count
+    next.pendingWrites = annotations.pendingCount + records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    next.deadWrites = annotations.failedCount + records.values.filter(\.dead).count
     if next != status { status = next }
   }
   func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
@@ -358,6 +376,7 @@ public final class LibraryStore {
       records[row.entry.id] = row
       unshown.insert(row.entry.id)
       readers[row.entry.id]?.session?.refresh(row)
+      playback.refresh(row)
     }
     counts()
     if !later {
@@ -778,6 +797,7 @@ extension LibraryStore {
       row.verifying = nil
       row.dead = false
     }
+    if choice == .there, let p = records[id]?.local { playback.follow(id, p) }
   }
 
   func remote(_ path: String) async throws -> Position? {
@@ -790,7 +810,7 @@ extension LibraryStore {
 
   // alive：剛剛才連上過伺服器，這時單筆失敗就是那一筆的問題。
   func flush(alive: Bool = false) async {
-    guard env?.allowsWrites == true else { return }
+    guard status.link != .unauthorized, env?.allowsWrites == true else { return }
     flushAgain = true
     guard !flushing else { return }
     flushing = true
@@ -822,6 +842,8 @@ extension LibraryStore {
         }
       }
       if stopped { return }
+      if let trouble = await flushSettings() { judge(trouble); return }
+      if let trouble = await flushMarks() { judge(trouble); return }
     }
   }
   private func waitingToSend() -> [String] {

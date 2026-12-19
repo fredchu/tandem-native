@@ -16,6 +16,8 @@ public final class ReaderSession {
   public private(set) var isReady = false
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
+  public var onSelection: (@MainActor (ReaderSelection, SelectionAction) -> Void)?
+  public var onMarkTap: (@MainActor (ReaderMark) -> Void)?
   public var onTap: (@MainActor (ReaderTap) -> Void)?
   public var onScroll: (@MainActor (ReaderScroll) -> Void)?
 
@@ -25,7 +27,7 @@ public final class ReaderSession {
     var itemData: Data, marksData: Data
     var content: Content
   }
-  @ObservationIgnored private var store: LibraryStore?
+  @ObservationIgnored var store: LibraryStore?
   @ObservationIgnored private var book: Book?
   @ObservationIgnored private var local: LocalReader?
   @ObservationIgnored private var style: ReaderStyle?
@@ -51,8 +53,10 @@ public final class ReaderSession {
       },
       webView: local.makeView())
     self.store = store
+    (webView as? MarkWebView)?.readerSession = self
     self.book = book
     self.local = local
+    store.prepareMarks(item.id, book)
     store.hold(book.content.folder)
     store.readers[item.id] = WeakReader(session: self)
     // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
@@ -153,10 +157,11 @@ public final class ReaderSession {
   private func begin() {
     guard let book else { return }
     var arguments: [String: Any] = [
-      "marks": object(book.marksData) ?? [], "pos": position.map(json) ?? NSNull(),
+      "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(),
     ]
-    arguments["item"] = object(book.itemData) ?? NSNull()
+    let conversion = store?.s2t(for: item.id) ?? item.simplified
+    arguments["item"] = readerItem(book.itemData, conversion)
     let sent = style
     Task {
       do {
@@ -164,6 +169,8 @@ public final class ReaderSession {
           "await reader.start(item, marks, pos, style)", arguments: arguments,
           contentWorld: .page)
         isReady = true
+        paintMarks()
+        if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {
@@ -174,6 +181,7 @@ public final class ReaderSession {
   }
 
   private func receive(_ message: [String: Any]) {
+    receiveMark(message)
     if let length = message["length"] as? Int { documentLength = length }
     if let value = message["position"] as? [String: Any],
       let data = try? JSONSerialization.data(withJSONObject: value),
@@ -230,7 +238,9 @@ public final class ReaderSession {
   private func save() {
     guard moved, let position, let store else { return }
     moved = false
+    guard !store.playback.owns(id) else { return }  // 正在播，進度由播放器寫
     store.read(id, position)
+    store.playback.follow(id, position)
   }
 
   // 這一項的資料變了：新的衝突、補到的圖。
@@ -286,11 +296,11 @@ public final class ReaderSession {
     }
   }
 
-  private func call(_ script: String, _ arguments: [String: Any]) {
+  func call(_ script: String, _ arguments: [String: Any]) {
     let view = webView
     Task { _ = try? await view.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page) }
   }
-  private func json(_ value: some Encodable) -> Any {
+  func json(_ value: some Encodable) -> Any {
     (try? JSONEncoder().encode(value)).flatMap(object) ?? NSNull()
   }
   private func object(_ data: Data) -> Any? { try? JSONSerialization.jsonObject(with: data) }
@@ -328,15 +338,10 @@ extension LibraryStore {
         book = await load(id, root: env.root)
       }
     }
-    guard let row = records[id], let book else {
+    guard records[id] != nil, let book else {
       throw records[id]?.text == .failed ? .unreadable : .notOnDevice
     }
-    // 另一台比較新就先問，不自動跳。
-    if row.conflict == nil, let here = row.local, let there = row.entry.progress,
-      there.at > (row.baseAt ?? here.at), !there.samePlace(here)
-    {
-      update(id) { $0.conflict = there }
-    }
+    askIfNewer(id)
     guard let row = records[id] else { throw .missing }
     let session = ReaderSession(store: self, root: env.root, row: row, item: row.item, book: book)
     let recheck = !fresh && (wifi || row.entry.kind == .md)
@@ -355,7 +360,7 @@ extension LibraryStore {
     return session
   }
 
-  private func load(_ id: String, root: URL) async -> ReaderSession.Book? {
+  func load(_ id: String, root: URL) async -> ReaderSession.Book? {
     guard let content = records[id]?.bundle else { return nil }
     return await Task.detached {
       guard content.valid(root: root), let file = content.url("/api/item/" + id, root: root),
@@ -369,6 +374,13 @@ extension LibraryStore {
     }.value
   }
 
+  // 另一台比較新就先問，不自動跳。
+  func askIfNewer(_ id: String) {
+    guard let row = records[id], row.conflict == nil, let here = row.local, let there = row.entry.progress,
+      there.at > (row.baseAt ?? here.at), !there.samePlace(here)
+    else { return }
+    update(id) { $0.conflict = there }
+  }
   // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
   func read(_ id: String, _ position: Position) {
     update(id) { row in

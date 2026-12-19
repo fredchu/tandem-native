@@ -34,6 +34,7 @@ private struct ReaderPage: View {
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
     @State private var panel: ReaderPanel.Tab?
+    @State private var draft: MarkDraft?
     @State private var image: ZoomedImage?
 
     private var item: LibraryItem? {
@@ -69,6 +70,7 @@ private struct ReaderPage: View {
         .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice { failure = nil; attempt += 1 } }
         .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
+        .sheet(item: $draft) { MarkEditor(itemID: session?.item.id ?? id, draft: $0).environment(\.palette, palette) }
         .fullScreenCover(item: $image) { ZoomView(url: $0.url) }
         .alert("另一台讀到別的地方", isPresented: .constant(session?.isReady == true && session?.conflict != nil && !jumped), presenting: session?.conflict) { _ in
             Button("跳過去") { jumped = true; session?.resolve(.there) }
@@ -105,6 +107,7 @@ private struct ReaderPage: View {
     private var style: ReaderStyle {
         var s = ReaderStyle()
         s.theme = palette.id.rawValue
+        s.typography = settings.typography
         s.fontSize = settings.fontSize
         s.lineHeight = settings.lineHeight
         return s
@@ -119,6 +122,7 @@ private struct ReaderPage: View {
             #endif
             let s = try await store.openReader(id)
             guard !Task.isCancelled else { return await s.close() }
+            s.connectMarks(store: store, draft: $draft)
             s.onTap = { tap in
                 #if DEBUG
                 // 模擬器走有線網路時不會存圖，用假圖看放大畫面
@@ -338,100 +342,6 @@ private struct ReaderProblem: View {
         case .notOnDevice: "iphone.slash"
         case .missing: "questionmark.folder"
         case .unreadable: "exclamationmark.triangle"
-        }
-    }
-}
-
-// 目錄與顯示共用一張 sheet。畫線第三階段才加進來
-struct ReaderPanel: View {
-    enum Tab: String, CaseIterable, Identifiable { case contents = "目錄", display = "顯示"; var id: Self { self } }
-    let session: ReaderSession
-    @State var tab: Tab
-    @Environment(AppSettings.self) private var settings
-    @Environment(\.palette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Group { if tab == .contents { contents } else { display } }
-                .scrollContentBackground(.hidden)
-                .background(palette.card)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        Picker("分頁", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue) } }.pickerStyle(.segmented).frame(width: 200)
-                    }
-                    ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } }
-                }
-                .toolbarTitleDisplayMode(.inline)
-        }
-        .tint(palette.ink)
-        .presentationDetents([.medium, .large])
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        .presentationBackground(palette.card)
-        .preferredColorScheme(palette.id.isDark ? .dark : .light)
-    }
-
-    private var contents: some View {
-        ScrollViewReader { proxy in
-            List(session.chapters, id: \.index) { c in
-                row(c.index, c.title.isEmpty ? session.item.title : c.title, anchor: nil)
-                ForEach(c.subs, id: \.id) { s in
-                    Button { jump(c.index, s.id) } label: { Text(s.title).font(.subheadline).foregroundStyle(palette.ink2).padding(.leading, 34).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading) }
-                        .listRowBackground(palette.card)
-                }
-            }
-            .listStyle(.plain)
-            .onAppear { proxy.scrollTo(session.chapter, anchor: .center) }
-        }
-    }
-
-    private func row(_ n: Int, _ title: String, anchor: String?) -> some View {
-        Button { jump(n, anchor) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("\(n + 1)").font(.numeral(17, relativeTo: .body)).foregroundStyle(palette.blue).frame(minWidth: 22, alignment: .trailing)
-                Text(title).foregroundStyle(palette.ink).fontWeight(n == session.chapter ? .bold : .regular).frame(maxWidth: .infinity, alignment: .leading)
-                if n == session.chapter { Image(systemName: "bookmark.fill").font(.footnote).foregroundStyle(palette.ink3).accessibilityLabel("目前在這章") }
-            }
-            .frame(minHeight: 30)
-        }
-        .id(n)
-        .accessibilityIdentifier("chapter.\(n)")
-        .listRowBackground(palette.card)
-        .listRowSeparatorTint(palette.rule)
-    }
-
-    private func jump(_ n: Int, _ anchor: String?) {
-        session.go(chapter: n, anchor: anchor)
-        dismiss()
-    }
-
-    private var display: some View {
-        @Bindable var settings = settings
-        return Form {
-            ThemePickers()
-            Section("文字") {
-                Stepper(value: $settings.fontSize, in: 13 ... 30) { LabeledContent("字級") { Text("\(Int(settings.fontSize))").font(.numeral(17, relativeTo: .body)) } }
-                    .accessibilityValue("\(Int(settings.fontSize))").accessibilityIdentifier("字級")
-                Stepper(value: $settings.lineHeight, in: 1.4 ... 2.4, step: 0.05) { LabeledContent("行距") { Text(settings.lineHeight, format: .number.precision(.fractionLength(2))).font(.numeral(17, relativeTo: .body)) } }
-            }
-        }
-    }
-}
-
-// 設定與閱讀畫面共用
-struct ThemePickers: View {
-    @Environment(AppSettings.self) private var settings
-    var body: some View {
-        @Bindable var settings = settings
-        Section("主題") {
-            Picker("外觀", selection: $settings.theme) {
-                Text("跟系統").tag(ThemeChoice.system)
-                ForEach(ThemeID.allCases) { Text($0.name).tag(ThemeChoice.fixed($0)) }
-            }
-            if settings.theme == .system {
-                Picker("白天用", selection: $settings.light) { ForEach(ThemeID.allCases.filter { !$0.isDark }) { Text($0.name) } }
-                Picker("晚上用", selection: $settings.dark) { ForEach(ThemeID.allCases.filter(\.isDark)) { Text($0.name) } }
-            }
         }
     }
 }

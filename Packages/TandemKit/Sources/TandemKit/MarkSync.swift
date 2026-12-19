@@ -1,0 +1,195 @@
+import Foundation
+import Observation
+
+struct MarkWrite: Codable, Sendable {
+  var mark: ReaderMark
+  var delete = false
+
+  func send(_ env: TandemEnvironment) async throws {
+    guard mark.id.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) != nil else {
+      throw HTTPFailure(code: 400)
+    }
+    let data = try await Transport.send(env, delete ? "/api/marks/" + mark.id : "/api/marks",
+      delete ? Data() : JSONEncoder().encode(mark), method: delete ? "DELETE" : "POST")
+    let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    guard delete ? reply?["ok"] as? Bool == true : reply?["id"] as? String == mark.id else {
+      throw Trouble.server
+    }
+  }
+}
+
+struct MarkQueue: Codable, Sendable {
+  var pending = [MarkWrite]()
+  var failed = [MarkWrite]()
+  var retry = Retry()
+}
+
+@MainActor @Observable final class Annotations {
+  var settings = ConversionSettings()
+  var queue = MarkQueue()
+  var lists = [String: [ReaderMark]]()
+  var pendingCount: Int { settings.pending.count + queue.pending.count }
+  var failedCount: Int { settings.failed.count + queue.failed.count }
+  var revisions = [String: Int]()
+  var conversions = [String: Bool]()
+
+  func load(_ db: Disk) throws {
+    settings = try db.read("conversionSettings") ?? ConversionSettings()
+    queue = try db.read("markQueue") ?? MarkQueue()
+  }
+}
+
+extension LibraryStore {
+  public func marks(for id: String) -> [ReaderMark] {
+    if let list = annotations.lists[id] { return list }
+    return (try? disk?.read("marks/" + id)) ?? []
+  }
+
+  @discardableResult
+  public func addMark(_ id: String, selection: ReaderSelection, note: String? = nil) throws -> ReaderMark {
+    guard records[id] != nil, selection.ch >= 0, selection.start >= 0,
+      selection.end > selection.start else { throw ReaderError.missing }
+    let mark = ReaderMark(id: UUID().uuidString, item: id, ch: selection.ch, start: selection.start,
+      end: selection.end, quote: selection.quote, note: cleaned(note), color: "line",
+      updated: Int64(Date().timeIntervalSince1970 * 1000))
+    try enqueue(MarkWrite(mark: mark))
+    return mark
+  }
+
+  private func cleaned(_ text: String?) -> String? {
+    guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return text
+  }
+
+  public func editMark(_ mark: ReaderMark, note: String?) throws {
+    guard var current = marks(for: mark.item).first(where: { $0.id == mark.id }) else {
+      throw ReaderError.missing
+    }
+    current.note = cleaned(note)
+    current.updated = Int64(Date().timeIntervalSince1970 * 1000)
+    try enqueue(MarkWrite(mark: current))
+  }
+
+  public func deleteMark(_ mark: ReaderMark) throws {
+    try enqueue(MarkWrite(mark: mark, delete: true))
+  }
+
+  private func enqueue(_ op: MarkWrite) throws {
+    var queue = annotations.queue
+    queue.pending.append(op)
+    let id = op.mark.item
+    var list = marks(for: id).filter { $0.id != op.mark.id }
+    if !op.delete { list.append(op.mark) }
+    try saveMarks(queue, id, list)
+    if env?.allowsWrites == true { Task { await flush() } }
+  }
+
+  // 畫線與待送清單同一筆交易，成功才更新畫面。
+  private func saveMarks(_ queue: MarkQueue, _ id: String, _ list: [ReaderMark]? = nil) throws {
+    guard let disk else { throw ReaderError.missing }
+    let sorted = list?.sorted { ($0.ch, $0.start, $0.id) < ($1.ch, $1.start, $1.id) }
+    try disk.queue.write { db in
+      try Disk.set(db, "markQueue", queue)
+      if let sorted { try Disk.set(db, "marks/" + id, sorted) }
+    }
+    annotations.queue = queue
+    annotations.revisions[id, default: 0] += 1
+    if let sorted {
+      annotations.lists[id] = sorted
+      readers[id]?.session?.paintMarks()
+    }
+    counts()
+  }
+
+  func prepareMarks(_ id: String, _ book: ReaderSession.Book) {
+    let convert = annotations.settings.values[id] ?? book.detail.settings?.s2t ?? book.detail.simplified ?? false
+    annotations.conversions[id] = convert
+    if annotations.lists[id] == nil {
+      let saved: [ReaderMark]? = try? disk?.read("marks/" + id)
+      annotations.lists[id] = saved ?? (try? JSONDecoder().decode([ReaderMark].self, from: book.marksData)) ?? []
+    }
+    Task { await refreshMarks(id, convert) }
+    Task { await fetchSetting(id) }
+  }
+
+  func refreshMarks(_ id: String, _ convert: Bool) async {
+    let revision = annotations.revisions[id]
+    do {
+      let data = try await fetch("/api/marks/" + id + "?s2t=" + (convert ? "1" : "0"))
+      guard revision == annotations.revisions[id], annotations.conversions[id] == convert else { return }
+      var list = try JSONDecoder().decode([ReaderMark].self, from: data)
+      guard list.allSatisfy({ $0.item == id }), Set(list.map(\.id)).count == list.count else { return }
+      // 送不出去的資料也保留在手機。以目前本機結果為準，避免舊的刪除或編輯復活。
+      let queue = annotations.queue
+      let protected = Set((queue.pending + queue.failed).filter { $0.mark.item == id }.map { $0.mark.id })
+      list.removeAll { protected.contains($0.id) }
+      list += marks(for: id).filter { protected.contains($0.id) }
+      try saveMarks(queue, id, list)
+    } catch { judgeSingle(Trouble(error)) }
+  }
+
+  // 由現有的換版鏈找到新編號。即使在書目提交後中斷，重開也會補搬。
+  func moveMarks() throws {
+    guard let disk else { return }
+    for old in records.values where old.successor != nil {
+      let source = old.entry.id
+      let id = currentID(for: source)
+      guard source != id else { continue }
+      try moveSetting(from: source, to: id)
+      var queue = annotations.queue
+      let previous = marks(for: source)
+      guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
+        || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
+      for i in queue.pending.indices where queue.pending[i].mark.item == source {
+        queue.pending[i].mark.item = id
+      }
+      for i in queue.failed.indices where queue.failed[i].mark.item == source {
+        queue.failed[i].mark.item = id
+      }
+      var list = marks(for: id)
+      let known = Set(list.map(\.id))
+      for var mark in previous where !known.contains(mark.id) {
+        mark.item = id
+        list.append(mark)
+      }
+      let moved = list.sorted { ($0.ch, $0.start) < ($1.ch, $1.start) }
+      try disk.queue.write { db in
+        try Disk.set(db, "markQueue", queue)
+        try Disk.set(db, "marks/" + id, moved)
+        try Disk.set(db, "marks/" + source, [ReaderMark]())
+      }
+      annotations.queue = queue
+      annotations.lists[id] = moved
+      annotations.lists[source] = []
+      annotations.revisions[source, default: 0] += 1
+      annotations.revisions[id, default: 0] += 1
+    }
+  }
+
+  func flushMarks() async -> Trouble? {
+    guard let env, env.allowsWrites, !annotations.queue.retry.waits else { return nil }
+    while let first = annotations.queue.pending.first, !Task.isCancelled {
+      var failed = false
+      do {
+        if let sendMark { try await sendMark(first) } else { try await first.send(env) }
+      } catch let failure as HTTPFailure where [400,404].contains(failure.code) {
+        failed = true
+      } catch {
+        let trouble = Trouble(error)
+        if trouble != .identity && trouble != .cancelled {
+          var queue = annotations.queue
+          queue.retry.fail()
+          do { try saveMarks(queue, first.mark.item) } catch { return .server }
+        }
+        return trouble
+      }
+      // 等網路時可能又多了好幾筆，只移除已確認的第一筆。
+      var queue = annotations.queue
+      queue.pending.removeFirst()
+      if failed { queue.failed.append(first) }
+      queue.retry = Retry()
+      do { try saveMarks(queue, first.mark.item) } catch { return .server }
+    }
+    return nil
+  }
+}

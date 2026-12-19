@@ -110,6 +110,7 @@ public enum ReaderScroll: Equatable, Sendable { case down, up, top, bottom }
 
 public struct ReaderStyle: Equatable, Codable, Sendable {
     public var theme = "cassette" // cassette｜kraft｜night｜ink｜navy
+    public var typography = ReaderTypography()
     public var fontSize = 17.0
     public var lineHeight = 1.85
     public var topInset = 0.0

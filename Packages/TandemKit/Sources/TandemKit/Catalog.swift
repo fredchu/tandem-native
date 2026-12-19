@@ -42,6 +42,8 @@ struct Record: Codable, Sendable, Equatable {
   var sent: [Int64]?  // 已試著送出、還沒確認的時間戳；伺服器上看到它們就是自己送的
   var successor: String?
   var bundle: Content?, opened: Date?
+  struct SavedAudio: Codable, Sendable, Equatable { var path: String, name: String, bytes: Int64 }
+  var audio: SavedAudio?  // 完整存好的音檔；path 是伺服器上的網址，帶版本
   var need: Int64?  // 這篇的圖至少要多少空間；放不下時記著，免得每次同步都重抓
   var textRetry: Retry?, imageRetry: Retry?, sendRetry: Retry?  // 出過錯、還沒成功的
   var text = LocalState.none, images = LocalState.none
@@ -67,6 +69,7 @@ struct Record: Codable, Sendable, Equatable {
     v.hasConflict = conflict != nil
     v.text = text
     v.images = images
+    v.audio = audio == nil ? .none : .complete
     return v
   }
 }
@@ -234,7 +237,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
   ) {
     completionHandler(nil)
   }
-  static func send(_ env: TandemEnvironment, _ path: String, _ body: Data? = nil) async throws
+  static func send(_ env: TandemEnvironment, _ path: String, _ body: Data? = nil, method: String = "PUT") async throws
     -> Data
   {
     guard path.hasPrefix("/api/"),
@@ -248,7 +251,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
       guard env.allowsWrites, ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host) else {
         throw HTTPFailure(code: 405)
       }
-      request.httpMethod = "PUT"
+      request.httpMethod = method
       request.httpBody = body
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }

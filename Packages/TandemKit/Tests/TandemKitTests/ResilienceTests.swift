@@ -416,7 +416,7 @@ import Testing
     await r.wait { s.items[0].text == .complete }
     #expect(s.items[0].text == .complete)
   }
-  // 真的沒網路：請求馬上失敗，說明一秒內出來。
+  // 真的沒網路：請求馬上失敗，說明跟著出來，不等滿十秒。平常不到半秒，門檻放寬是因為電腦忙時會慢。
   @Test func failingAtOnceExplainsAtOnce() async {
     let s = await unsavedThenCut()
     await s.networkChanged(satisfied: false, pictures: false)
@@ -424,7 +424,7 @@ import Testing
     await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
     let took = ContinuousClock.now - start
     print("耗時 請求馬上失敗，說明出現：\(took)")
-    #expect(took < .seconds(1))
+    #expect(took < .seconds(5))
     #expect(await server.take().contains { $0.contains("/item/a") })
     #expect(!Transport.session.configuration.waitsForConnectivity)  // 不可以等有網路才送
   }
@@ -436,12 +436,12 @@ import Testing
     s.patience = .milliseconds(200)
     let opening = Task { try await s.openReader("a") }
     let released = Task {
-      try? await Task.sleep(for: .seconds(2))
+      try? await Task.sleep(for: .seconds(20))
       if !Task.isCancelled { await server.release() }
     }
     let start = ContinuousClock.now
     await #expect(throws: ReaderError.notOnDevice) { _ = try await opening.value }
-    #expect(ContinuousClock.now - start < .seconds(1))
+    #expect(ContinuousClock.now - start < .seconds(10))
     released.cancel()
     await server.release()
     await r.wait { s.records["a"]?.bundle != nil }

@@ -26,10 +26,11 @@ actor Demo {
 struct Fixture {
   let demo = Demo()
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  func store() -> LibraryStore {
-    let store = LibraryStore(
-      environment: .init(
-        baseURL: URL(string: "http://127.0.0.1:1")!, root: root, allowsWrites: false))
+  var env: TandemEnvironment {
+    .init(baseURL: URL(string: "http://127.0.0.1:1")!, root: root, allowsWrites: false)
+  }
+  func store(player: (any SoundPlayer)? = nil) -> LibraryStore {
+    let store = LibraryStore(environment: env, player: player)
     store.fetch = { [demo] in try await demo.get($0) }
     return store
   }
