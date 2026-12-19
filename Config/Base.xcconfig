@@ -1,0 +1,8 @@
+// 真實設定寫在 Config/Local.xcconfig（不進 git），從 Local.example.xcconfig 複製來改。
+// xcconfig 把 // 當註解，所以網址寫成 https:/$()/主機。
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.tandemnative
+TANDEM_BASE_URL = http:/$()/localhost:18890
+TANDEM_ALLOWS_WRITES = NO
+
+#include? "Local.xcconfig"

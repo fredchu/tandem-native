@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>TandemBaseURL</key><string>$(TANDEM_BASE_URL)</string>
+	<key>TandemAllowsWrites</key><string>$(TANDEM_ALLOWS_WRITES)</string>
+	<key>UIAppFonts</key>
+	<array><string>BarlowCondensed-500.ttf</string><string>BarlowCondensed-700.ttf</string></array>
+	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Tape</string></dict>
+	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
