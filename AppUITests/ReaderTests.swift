@@ -265,6 +265,15 @@ nonisolated final class ReaderTests: XCTestCase {
         try await checkStuckReader([])
     }
 
+    @MainActor func testStuckReaderCanGoBack() async throws {
+        try await launch(["-readerError", "stuck"])
+        find("巷口的書店")
+        row("巷口的書店").tap()
+        XCTAssertTrue(app.buttons["回書櫃"].waitForExistence(timeout: 5))
+        app.buttons["回書櫃"].tap()
+        XCTAssertTrue(row("巷口的書店").waitForExistence(timeout: 5))
+    }
+
     @MainActor func testStuckLarge() async throws {
         try await checkStuckReader(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }
@@ -275,6 +284,9 @@ nonisolated final class ReaderTests: XCTestCase {
         row("巷口的書店").tap()
         XCTAssertTrue(app.staticTexts["打不開"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["回書櫃"].exists)
+        if !options.isEmpty {
+            XCTAssertTrue(app.buttons["回書櫃"].isHittable)
+        }
         shot("reader-stuck")
         app.buttons["再試一次"].tap()
         XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 15))

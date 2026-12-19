@@ -60,7 +60,7 @@ private struct ReaderPage: View {
 
     var body: some View {
             Group {
-                if let problem { ReaderProblem(id: id, error: problem) { attempt += 1 } }
+                if let problem { ReaderProblem(id: id, error: problem, retry: retry) }
                 else { card }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,13 +153,18 @@ private struct ReaderPage: View {
         return s
     }
 
-    private func start() async {
-        if let old = session {
-            await old.close()
-            guard !Task.isCancelled else { return }
-            session = nil
-        }
+    private func retry() {
+        // 新一輪的畫面回呼會捕捉當下的 View，先放掉舊工作階段再啟動。
+        let old = session
+        session = nil
         failure = nil
+        Task {
+            await old?.close()
+            attempt += 1
+        }
+    }
+
+    private func start() async {
         do throws(ReaderError) {
             #if DEBUG
             if let i = CommandLine.arguments.firstIndex(of: "-readerError"), attempt == 0 {
@@ -377,12 +382,17 @@ private struct ReaderProblem: View {
     let retry: () -> Void
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var promised = false
     @State private var full = false
 
     var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: icon)
+            if error == .stuck && typeSize.isAccessibilitySize {
+                Text(title)
+            } else {
+                Label(title, systemImage: icon)
+            }
         } description: {
             if let item = store.items.first(where: { $0.id == store.currentID(for: id) }) { Text(item.title).accessibilityIdentifier("reader.title") }
             Text(promised ? "記下了，有網路就會存。" : detail)

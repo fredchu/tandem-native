@@ -181,6 +181,7 @@ public final class ReaderSession {
     save()
     closed = true
     local?.received = nil
+    webView.configuration.userContentController.removeScriptMessageHandler(forName: "reader")
     if let book { store.release(book.content.folder) }
     Task { await store.flush() }
   }
