@@ -267,6 +267,8 @@
 body { margin:0; background:var(--card); font-family:var(--sans) }
 .card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0 }
 .bk img.broken { display:block; min-height:44px; background:var(--rule) }
+#now { position:absolute; width:4px; background:var(--red); pointer-events:none }
+#now[hidden] { display:none }
 #note { position:absolute; left:var(--pad); right:var(--pad); bottom:calc(var(--bottom,0px) + 16px); display:flex; flex-wrap:wrap; align-items:center; gap:0 16px; padding:12px 16px; background:var(--card); color:var(--ink); border:1px solid var(--ink); font:16px/1.5 var(--sans) }
 #note[hidden], #note button[hidden] { display:none }
 #note p { flex:1 1 100%; margin:0 }
