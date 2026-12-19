@@ -341,8 +341,8 @@ public final class LibraryStore {
   }
   func counts() {
     var next = status
-    next.pendingWrites = annotations.queue.pending.count + records.values.filter { $0.baseAt != nil && !$0.dead }.count
-    next.deadWrites = annotations.queue.failed.count + records.values.filter(\.dead).count
+    next.pendingWrites = annotations.pendingCount + records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    next.deadWrites = annotations.failedCount + records.values.filter(\.dead).count
     if next != status { status = next }
   }
   func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
@@ -827,6 +827,7 @@ extension LibraryStore {
         }
       }
       if stopped { return }
+      if let trouble = await flushSettings() { judge(trouble); return }
       if let trouble = await flushMarks() { judge(trouble); return }
     }
   }

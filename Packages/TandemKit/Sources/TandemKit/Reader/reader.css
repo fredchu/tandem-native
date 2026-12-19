@@ -179,6 +179,14 @@
     margin-left: 0;
     margin-right: 0;
   }
+  .deckapp[data-flow='page'] .card {
+    overflow: hidden;
+    touch-action: pan-x pan-y;
+  }
+  .deckapp[data-flow='cols'] .bk img,
+  .deckapp[data-flow='page'] .bk img {
+    max-height: 70vh;
+  }
   .deckapp[data-flow='vrl'] .card {
     /* Safari：旁邊任何文字一變（例如計數器），直排捲動區就被重設回開頭；隔離後就不會 */
     contain: size layout;

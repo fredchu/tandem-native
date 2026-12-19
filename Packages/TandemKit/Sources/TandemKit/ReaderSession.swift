@@ -160,7 +160,8 @@ public final class ReaderSession {
       "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(),
     ]
-    arguments["item"] = object(book.itemData) ?? NSNull()
+    let conversion = store?.s2t(for: item.id) ?? item.simplified
+    arguments["item"] = readerItem(book.itemData, conversion)
     let sent = style
     Task {
       do {
@@ -169,6 +170,7 @@ public final class ReaderSession {
           contentWorld: .page)
         isReady = true
         paintMarks()
+        if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
       } catch {

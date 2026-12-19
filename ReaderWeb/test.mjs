@@ -89,3 +89,32 @@ test('畫線範圍與網頁版一致', async t=>{
     if(item.simplified)assert.notEqual(...quotes)
   }
 })
+
+test('五色與排版設定可即時切換',async t=>{
+  const p=await page(t,read('reader.js'))
+  const {items}=await (await fetch(base+'/api/library')).json()
+  const item=await (await fetch(base+'/api/item/'+items.find(x=>x.simplified).id)).json()
+  await p.evaluate(item=>reader.start({...item,settings:{s2t:false}},[],null),item)
+  const before=await p.locator('article').innerText()
+  const colors=[]
+  for(const theme of ['cassette','night','kraft','ink','navy']){
+    colors.push(await p.evaluate(theme=>{
+      reader.apply({theme,fontSize:20,lineHeight:2,topInset:0,bottomInset:0,
+        typography:{font:'serif',align:'justify',layout:'pages',vertical:'off',bilingual:'zh'}})
+      return getComputedStyle(document.querySelector('main')).backgroundColor
+    },theme))
+  }
+  assert.equal(new Set(colors).size,5)
+  assert.deepEqual(await p.evaluate(()=>{
+    const s=getComputedStyle(document.querySelector('article p'))
+    return [document.body.dataset.flow,s.textAlign,s.lineHeight,document.body.dataset.bi,s.fontFamily.includes('Songti')]
+  }),['page','justify','40px','zh',true])
+  await p.mouse.click(350,300)
+  await p.waitForFunction(()=>document.querySelector('main').scrollTop>0,null,{timeout:3000})
+  await p.evaluate(()=>reader.convert(true))
+  assert.notEqual(await p.locator('article').innerText(),before)
+  await p.evaluate(()=>reader.convert(false))
+  assert.equal(await p.locator('article').innerText(),before)
+  await p.evaluate(()=>reader.apply({theme:'night',fontSize:18,lineHeight:1.8,topInset:0,bottomInset:0,typography:{vertical:'on',font:'kai'}}))
+  assert.equal(await p.locator('body').getAttribute('data-flow'),'vrl')
+})

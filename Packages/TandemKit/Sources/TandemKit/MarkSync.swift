@@ -25,12 +25,16 @@ struct MarkQueue: Codable, Sendable {
 }
 
 @MainActor @Observable final class Annotations {
+  var settings = ConversionSettings()
   var queue = MarkQueue()
   var lists = [String: [ReaderMark]]()
+  var pendingCount: Int { settings.pending.count + queue.pending.count }
+  var failedCount: Int { settings.failed.count + queue.failed.count }
   var revisions = [String: Int]()
   var conversions = [String: Bool]()
 
   func load(_ db: Disk) throws {
+    settings = try db.read("conversionSettings") ?? ConversionSettings()
     queue = try db.read("markQueue") ?? MarkQueue()
   }
 }
@@ -98,13 +102,14 @@ extension LibraryStore {
   }
 
   func prepareMarks(_ id: String, _ book: ReaderSession.Book) {
-    let convert = book.detail.settings?.s2t ?? book.detail.simplified ?? false
+    let convert = annotations.settings.values[id] ?? book.detail.settings?.s2t ?? book.detail.simplified ?? false
     annotations.conversions[id] = convert
     if annotations.lists[id] == nil {
       let saved: [ReaderMark]? = try? disk?.read("marks/" + id)
       annotations.lists[id] = saved ?? (try? JSONDecoder().decode([ReaderMark].self, from: book.marksData)) ?? []
     }
     Task { await refreshMarks(id, convert) }
+    Task { await fetchSetting(id) }
   }
 
   func refreshMarks(_ id: String, _ convert: Bool) async {
@@ -130,6 +135,7 @@ extension LibraryStore {
       let source = old.entry.id
       let id = currentID(for: source)
       guard source != id else { continue }
+      try moveSetting(from: source, to: id)
       var queue = annotations.queue
       let previous = marks(for: source)
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
