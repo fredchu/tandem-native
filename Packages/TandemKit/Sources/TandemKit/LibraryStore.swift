@@ -20,6 +20,8 @@ public final class LibraryStore {
   @ObservationIgnored private var filler: Task<Void, Never>?
   @ObservationIgnored private var fillAgain = false
   @ObservationIgnored private var fillPhase = SyncStatus.Phase.idle
+  @ObservationIgnored private var unshown = Set<String>()  // 背景補好、還沒反映到畫面的
+  @ObservationIgnored private var shower: Task<Void, Never>?
   @ObservationIgnored private var checker: Task<Void, Never>?
   @ObservationIgnored private var reading = [String: Int]()  // 正在閱讀的檔案版本，不可刪
   @ObservationIgnored var readers = [String: WeakReader]()
@@ -266,6 +268,7 @@ public final class LibraryStore {
   private func publish(_ rows: [Record]) {
     records = Dictionary(uniqueKeysWithValues: rows.map { ($0.entry.id, $0) })
     items = rows.filter(\.visible).map(display)
+    unshown = []
     counts()
   }
   private func display(_ row: Record) -> LibraryItem {
@@ -276,11 +279,14 @@ public final class LibraryStore {
     return item
   }
   private func counts() {
-    status.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
-    status.deadWrites = records.values.filter(\.dead).count
+    var next = status
+    next.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    next.deadWrites = records.values.filter(\.dead).count
+    if next != status { status = next }
   }
   func update(_ id: String, _ change: (inout Record) -> Void) { update([id], change) }
-  func update(_ ids: [String], _ change: (inout Record) -> Void) {
+  // later：背景工作用，畫面最多半秒更新一次。
+  func update(_ ids: [String], later: Bool = false, _ change: (inout Record) -> Void) {
     var rows = [Record]()
     for id in ids {
       guard var row = records[id] else { continue }
@@ -294,13 +300,28 @@ public final class LibraryStore {
     }
     for row in rows {
       records[row.entry.id] = row
-      if let i = items.firstIndex(where: { $0.id == row.entry.id }) {
-        let item = display(row)
-        if items[i] != item { items[i] = item }
-      }
+      unshown.insert(row.entry.id)
       readers[row.entry.id]?.session?.refresh(row)
     }
     counts()
+    if !later {
+      show()
+    } else if shower == nil {
+      shower = Task {
+        try? await Task.sleep(for: .milliseconds(500))
+        show()
+      }
+    }
+  }
+  private func show() {
+    shower = nil
+    guard !unshown.isEmpty else { return }
+    var next = items
+    for i in next.indices where unshown.contains(next[i].id) {
+      if let row = records[next[i].id] { next[i] = display(row) }
+    }
+    unshown = []
+    if next != items { items = next }
   }
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
@@ -412,7 +433,7 @@ extension LibraryStore {
   }
 
   // 抓一項的文字。
-  func cache(_ id: String) async {
+  func cache(_ id: String, later: Bool = false) async {
     guard let env, let row = records[id], row.visible else { return }
     let job = Download(
       root: env.root, id: id, interrupt: interruptAt, fetch: fetch, previous: row.bundle)
@@ -422,7 +443,7 @@ extension LibraryStore {
         discard(content.folder)
         return
       }
-      update(id) {
+      update([id], later: later) {
         if $0.bundle?.pictures != content.pictures { $0.need = nil }
         $0.bundle = content
         $0.text = .complete
@@ -430,17 +451,19 @@ extension LibraryStore {
       }
       if let old = row.bundle { discard(old.folder) }
     } catch {
-      if note(error), records[id]?.bundle == nil { update(id) { $0.text = .failed } }
+      if note(error), records[id]?.bundle == nil {
+        update([id], later: later) { $0.text = .failed }
+      }
     }
   }
   // 只補缺的圖。room 是這一項的圖最多能占多少。
-  func pictures(_ id: String, room: Int64) async {
+  func pictures(_ id: String, room: Int64, later: Bool = false) async {
     guard let env, let content = records[id]?.bundle, !content.wanted.isEmpty else { return }
     let job = Pictures(root: env.root, room: room, fetch: fetch)
     hold(content.folder)
     defer { release(content.folder) }
     let result = await Task.detached { await job.run(content) }.value
-    update(id) {
+    update([id], later: later) {
       guard $0.bundle?.folder == content.folder else { return }
       $0.bundle = result.content
       $0.need = result.need
@@ -469,6 +492,7 @@ extension LibraryStore {
         fillAgain = false
         await fill()
       }
+      show()
       fillPhase = .idle
       showPhase()
       filler = nil
@@ -484,7 +508,7 @@ extension LibraryStore {
       guard status.link == .online else { return }
       fillPhase = .texts(done: i, total: texts.count)
       showPhase()
-      await cache(row.entry.id)
+      await cache(row.entry.id, later: true)
     }
     // 照順序往下分空間，分完就停。排在後面、已經在手機裡的，等一下由 evict 讓位。
     let order = ranked()
@@ -500,7 +524,7 @@ extension LibraryStore {
         showPhase()
         let left = room - (keepsText(row) ? 0 : content.usage.text)
         if !row.pinned, left <= 0 || (row.need ?? 0) > left { break }
-        await pictures(id, room: row.pinned ? .max : left)
+        await pictures(id, room: row.pinned ? .max : left, later: true)
         done += 1
       }
       room -= records[id].map(evictable) ?? 0

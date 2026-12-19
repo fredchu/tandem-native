@@ -245,6 +245,24 @@ actor Server {
     #expect(s.items.allSatisfy { $0.images == .complete })
   }
 
+  // 每篇存好都讓書櫃重分一次組，首次同步會卡住畫面。
+  @Test func fillUpdatesShelfInBatches() async {
+    let s = store()
+    await server.set(ids: (0..<60).map { "n\($0)" })
+    await s.refresh()
+    var changes = 0
+    var last = s.items
+    while s.items.contains(where: { $0.images != .complete }) {
+      await Task.yield()
+      if s.items != last {
+        last = s.items
+        changes += 1
+      }
+    }
+    #expect((1...6).contains(changes), "變了 \(changes) 次")
+    await s.settle()
+    #expect(s.items.allSatisfy { $0.text == .complete && $0.images == .complete })
+  }
   @Test func shelfOrderSurvivesRelaunch() async {
     let s = store()
     await server.set(ids: ["c", "a", "b"])
