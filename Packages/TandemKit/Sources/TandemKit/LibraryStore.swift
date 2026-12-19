@@ -113,7 +113,8 @@ public final class LibraryStore {
     } catch {
       isLoaded = true
       let trouble = Trouble(error)
-      if trouble == .content { status.link = .serverError } else { judge(trouble) }
+      // 資料庫一開始就打不開：什麼都看不到，總要說有問題。
+      if trouble == .content || disk == nil && trouble == .storage { status.link = .serverError } else { judge(trouble) }
     }
   }
 
@@ -194,7 +195,7 @@ public final class LibraryStore {
     case .identity: status.link = .unauthorized
     case .offline, .timeout: status.link = .offline
     case .server: status.link = .serverError
-    case nil, .cancelled, .content: break
+    case nil, .cancelled, .content, .storage: break
     }
   }
   // 使用者自己點的：不管先前斷過線、系統說有沒有網路，都真的試，最多等 patience。
@@ -364,7 +365,7 @@ public final class LibraryStore {
     }
     guard !rows.isEmpty else { return }
     do { try disk?.save(rows) } catch {
-      status.link = .serverError
+      if Trouble(error) != .storage { status.link = .serverError }
       return
     }
     for row in rows {
@@ -558,7 +559,7 @@ extension LibraryStore {
     return { try await gate.run($0, send) }
   }
   private func textFailed(_ id: String, _ trouble: Trouble, later: Bool) {
-    guard trouble != .cancelled, trouble != .identity else { return }
+    guard trouble != .cancelled, trouble != .identity, trouble != .storage else { return }
     update([id], later: later) {
       // 背景整批補的時候才算這一篇的錯。使用者在沒網路時點開，不可以害它之後等更久。
       if later {
