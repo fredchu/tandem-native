@@ -102,3 +102,20 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
     #expect(s.records[item.id]?.text == .complete, "\(item.kind) \(item.id)")
   }
 }
+
+extension OfflineTests {
+  @Test func closeWhileDetachedKeepsLastGoodPosition() async throws {
+    let f = Fixture()
+    let s = make(f)
+    await s.refresh()
+    s.update("a") {
+      $0.local = Position(ch:0,off:12,frac:0.4,all:0.4,at:100)
+      $0.baseAt = 0
+    }
+    let session = try await s.openReader("a")
+    session.webView.removeFromSuperview()
+    await session.close()
+    #expect(s.records["a"]?.local?.off == 12)
+    #expect(s.records["a"]?.local?.all == 0.4)
+  }
+}
