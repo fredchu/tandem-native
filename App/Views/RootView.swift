@@ -17,6 +17,13 @@ struct RootView: View {
     @State private var testAlert = CommandLine.arguments.contains("-testAlert")
     #endif
 
+    private var shrink: TabBarMinimizeBehavior {
+        #if DEBUG
+        if CommandLine.arguments.contains("-wideBar") { return .never } // 量分頁列展開時的對比
+        #endif
+        return .onScrollDown
+    }
+
     var body: some View {
         TabView(selection: $tab) {
             Tab("在讀", systemImage: "bookmark", value: .home) { HomeView().environment(\.isShownTab, tab == .home) }
@@ -25,7 +32,9 @@ struct RootView: View {
             Tab("聽", systemImage: "headphones", value: .listen) { ShelfView(shelf: .listen, title: "聽").environment(\.isShownTab, tab == .listen) }
             Tab(value: .search, role: .search) { SearchView().environment(\.isShownTab, tab == .search) }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(shrink)
+        // 白書卡捲到分頁列後面時，系統會把玻璃翻成白色，選中的圖示就看不見。用系統的清楚邊緣，底下保持深色
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
         .tint(palette.tapeInk)
         .miniPlayer(playback, in: player)
         .environment(\.playerSpace, player)
@@ -34,6 +43,7 @@ struct RootView: View {
         .onAppear { if CommandLine.arguments.contains("-nowPlaying") { opened = .mini } }
         #endif
         .modifier(AsksSoundConflict(where: opened == nil))
+        .modifier(RemembersListening())
         .fullScreenCover(item: $opened) { from in
             NowPlaying()
                 .presentationBackground(palette.tape) // 不然放大途中旁邊會露出黑底
@@ -43,6 +53,17 @@ struct RootView: View {
         #if DEBUG
         .alert("外觀測試", isPresented: $testAlert) { Button("完成") {} }
         #endif
+    }
+}
+
+// 獨立出來，播放狀態變動時才不會讓整個 TabView 重畫
+private struct RemembersListening: ViewModifier {
+    @Environment(Playback.self) private var playback
+    @Environment(AppSettings.self) private var settings
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: playback.isPlaying ? playback.itemID : nil, initial: true) { _, id in if let id { settings.setHeard(id, true) } }
+            .onChange(of: playback.reading) { _, id in if let id, !(playback.isPlaying && playback.isCurrent(id)) { settings.setHeard(id, false) } }
     }
 }
 

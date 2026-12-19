@@ -334,7 +334,7 @@ nonisolated final class PlayerTests: XCTestCase {
         let ring = app.buttons["row.download"].firstMatch
         XCTAssertTrue(ring.waitForExistence(timeout: 10))
         sleep(2)
-        if ring.frame.maxY > app.tabBars.firstMatch.frame.minY { row.swipeUp() } // 字最大時那一列在分頁列底下
+        if ring.frame.maxY > app.tabBars.firstMatch.frame.minY { app.swipeUp() } // 字最大時那一列在分頁列底下
         sleep(1)
         XCTAssertLessThan(ring.frame.maxY, app.tabBars.firstMatch.frame.minY)
         shot("rowDownload")

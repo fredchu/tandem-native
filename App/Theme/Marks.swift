@@ -46,6 +46,7 @@ enum StateMarkKind: CaseIterable {
 struct StateMark: View {
     let kind: StateMarkKind
     @ScaledMetric(relativeTo: .footnote) private var side = 10.0
+    @ScaledMetric(relativeTo: .footnote) private var reel = 14.0
 
     var body: some View {
         Canvas { ctx, size in
@@ -53,9 +54,16 @@ struct StateMark: View {
             let line = StrokeStyle(lineWidth: 1.5)
             switch kind {
             case .playing:
-                let w = size.width * 0.46
-                ctx.fill(Path(ellipseIn: CGRect(x: 0, y: (size.height - w) / 2, width: w, height: w)), with: .foreground)
-                ctx.fill(Path(ellipseIn: CGRect(x: size.width - w, y: (size.height - w) / 2, width: w, height: w)), with: .foreground)
+                // 兩個捲盤，各挖三個洞才看得出是捲盤，不然只是兩個點
+                let w = size.height
+                for x in [0, size.width - w] {
+                    var p = Path(ellipseIn: CGRect(x: x, y: 0, width: w, height: w))
+                    for k in 0 ..< 3 {
+                        let a = Double(k) * 2 * .pi / 3 - .pi / 2, hole = w * 0.24
+                        p.addEllipse(in: CGRect(x: x + w / 2 + cos(a) * w * 0.24 - hole / 2, y: w / 2 + sin(a) * w * 0.24 - hole / 2, width: hole, height: hole))
+                    }
+                    ctx.fill(p, with: .foreground, style: FillStyle(eoFill: true))
+                }
             case .paused:
                 ctx.stroke(Path(ellipseIn: r), with: .foreground, style: line)
                 ctx.fill(Path(ellipseIn: r.insetBy(dx: r.width * 0.3, dy: r.height * 0.3)), with: .foreground)
@@ -83,7 +91,7 @@ struct StateMark: View {
                 ctx.stroke(Path(ellipseIn: r), with: .foreground, style: line)
             }
         }
-        .frame(width: side, height: side)
+        .frame(width: kind == .playing ? reel * 2.15 : side, height: kind == .playing ? reel : side)
         .accessibilityLabel(kind.label)
     }
 }

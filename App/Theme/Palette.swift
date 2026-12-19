@@ -53,39 +53,4 @@ struct Palette: Equatable {
     var ink3: Color { Color(hex: hex.ink3) }
     var rule: Color { Color(hex: hex.rule) }
     var blue: Color { Color(hex: hex.blue) }
-    var field: some View { card.overlay(ink.opacity(0.06)) } // 內文卡上的表單格子
-
-    static let red = Color(hex: 0xE4572E)
-    static let redKey = Color(hex: 0xC8461F) // 壓白字的紅，對比才到 4.5
-    static let yellow = Color(hex: 0xF2B705)
-    static let reel = Color(hex: 0x5A3B2C)
-}
-
-extension Color {
-    init(hex: UInt32) {
-        self.init(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var palette = Palette(.cassette)
-}
-
-extension Font {
-    // 窄體只印號碼：書號、時間、百分比
-    static func numeral(_ size: CGFloat, relativeTo style: Font.TextStyle = .subheadline, bold: Bool = true) -> Font {
-        .custom(bold ? "BarlowCondensed-Bold" : "BarlowCondensed-Medium", size: size, relativeTo: style).monospacedDigit()
-    }
-}
-
-extension View {
-    // 外框畫面的底。外框一律深色，系統元件也用深色外觀
-    func tapeBackground() -> some View { modifier(TapeBackground()) }
-}
-
-private struct TapeBackground: ViewModifier {
-    @Environment(\.palette) private var palette
-    func body(content: Content) -> some View {
-        content.scrollContentBackground(.hidden).background(palette.tape.ignoresSafeArea())
-    }
-}
+    var tapeBlue: Color { Color(hex: id.isDark ? hex.blue : 0x6AA2E6) } // 外框一律深色，淺色主題的藍放上去太暗

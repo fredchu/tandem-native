@@ -2,6 +2,7 @@ import SwiftUI
 import TandemKit
 
 struct HomeView: View {
+    @Environment(Playback.self) private var playback
     @Environment(LibraryStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.palette) private var palette
@@ -13,8 +14,12 @@ struct HomeView: View {
         NavigationStack {
             List {
                 if let top = reading.first {
-                    NavigationLink(value: top.id) { ResumeCard(item: top) }
-                        .navigationLinkIndicatorVisibility(.hidden)
+                    let listens = top.audioDuration != nil && settings.heard(top.id)
+                    Group {
+                        if listens { Button { playback.play(top) } label: { ResumeCard(item: top, listens: true, chapter: chapter(of: top)) }.buttonStyle(.plain) }
+                        else { NavigationLink(value: top.id) { ResumeCard(item: top, chapter: chapter(of: top)) }.navigationLinkIndicatorVisibility(.hidden) }
+                    }
+                        .contextMenu { if listens { Button("看全文", systemImage: "doc.text") { playback.fullText = top.id } } }
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16))
                         .listRowSeparator(.hidden).listRowBackground(palette.tape)
                 }
@@ -36,6 +41,12 @@ struct HomeView: View {
         .sheet(isPresented: $showsSettings) { SettingsView() }
     }
 
+    // 章名只有正在播的那一項才知道；其他的就寫第幾章
+    private func chapter(of item: LibraryItem) -> String? {
+        guard item.chapters > 1, playback.isCurrent(item.id) else { return item.chapterLine }
+        return playback.chapter(at: playback.elapsed)?.title ?? item.chapterLine
+    }
+
     @ViewBuilder private func rows(_ title: String, _ items: [LibraryItem]) -> some View {
         if !items.isEmpty {
             Section {
@@ -52,6 +63,8 @@ struct HomeView: View {
 
 struct ResumeCard: View {
     let item: LibraryItem
+    var listens = false
+    var chapter: String?
     @Environment(\.palette) private var palette
 
     @Environment(\.dynamicTypeSize) private var size
@@ -63,7 +76,7 @@ struct ResumeCard: View {
                 Text(CatNo.text(item.no)).font(.numeral(15)).tracking(0.9).foregroundStyle(palette.ink3)
                 Text(item.title).font(.title2.weight(.bold)).foregroundStyle(palette.ink).lineLimit(size.isAccessibilitySize ? nil : 3).fixedSize(horizontal: false, vertical: true)
                 let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-                Text([item.author, item.chapterLine ?? "", item.progressAt?.ago ?? ""].filter { !$0.isEmpty }.joined(separator: size.isAccessibilitySize ? "\n" : " · "))
+                Text([item.author, chapter ?? "", item.progressAt?.ago ?? ""].filter { !$0.isEmpty }.joined(separator: size.isAccessibilitySize ? "\n" : " · "))
                 .font(.subheadline).foregroundStyle(palette.ink2)
                 HStack(spacing: 12) {
                     Rectangle().fill(palette.rule).frame(height: 4)
@@ -78,7 +91,7 @@ struct ResumeCard: View {
                         Text(state.label)
                     }.font(.footnote).foregroundStyle(palette.ink2)
                     if !size.isAccessibilitySize { Spacer(minLength: 0) }
-                    Label("繼續讀", systemImage: "book")
+                    Label(listens ? "繼續聽" : "繼續讀", systemImage: listens ? "headphones" : "book")
                         .font(.headline).foregroundStyle(palette.ink)
                         .frame(minHeight: 44).fixedSize(horizontal: false, vertical: true)
                 }
@@ -286,7 +299,7 @@ struct SettingsView: View {
                     if usage.audio > 0 { LabeledContent("聲音占", value: usage.audio.formatted(.byteCount(style: .file))) }
                     if let free { LabeledContent("手機還剩", value: free.formatted(.byteCount(style: .file))) }
                     LabeledContent("上次更新", value: store.status.lastSuccess?.ago ?? "還沒更新過")
-                    LabeledContent("還沒送出的進度", value: "\(store.status.pendingWrites) 筆")
+                    LabeledContent("還沒送出的進度與畫線", value: "\(store.status.pendingWrites) 筆")
                     if store.status.deadWrites > 0 { LabeledContent("送不出去的", value: "\(store.status.deadWrites) 筆") }
                 }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }

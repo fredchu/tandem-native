@@ -390,7 +390,7 @@ private struct ChapterList: View {
             List(playback.chapters) { c in
                 Button { playback.seek(c.start); dismiss() } label: {
                     HStack(spacing: 12) {
-                        Text("\(c.id + 1)").font(.numeral(17)).foregroundStyle(palette.tapeDim).frame(minWidth: 24, alignment: .trailing)
+                        Text("\(c.id + 1)").font(.numeral(17)).foregroundStyle(palette.tapeBlue).frame(minWidth: 24, alignment: .trailing)
                         Text(c.title).foregroundStyle(.white)
                         Spacer(minLength: 0)
                         if c.id == playback.chapter(at: playback.elapsed)?.id { StateMark(kind: .playing).foregroundStyle(palette.tapeInk) }
