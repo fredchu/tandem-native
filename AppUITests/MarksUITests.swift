@@ -60,7 +60,7 @@ nonisolated final class MarksUITests: XCTestCase {
         XCTAssertTrue(named("還沒有畫線").waitForExistence(timeout: 3))
     }
     @MainActor private func checkBarsAndBack(_ mode: String) {
-        let button = app.buttons["顯示"]
+        let button = app.buttons["顯示設定"]
         if button.isHittable { web.tap() }
         XCTAssertTrue(button.waitForNonExistence(timeout: 4))
         web.tap()
@@ -73,7 +73,7 @@ nonisolated final class MarksUITests: XCTestCase {
     }
     @MainActor func testDisplay() {
         open()
-        app.buttons["顯示"].tap()
+        app.buttons["顯示設定"].tap()
         XCTAssertTrue(app.segmentedControls.buttons["畫線"].waitForExistence(timeout: 3))
         for theme in ["卡帶", "牛皮紙", "夜間", "墨黑", "藍帶"] {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH '外觀'")).firstMatch.tap()
@@ -94,7 +94,7 @@ nonisolated final class MarksUITests: XCTestCase {
         checkBarsAndBack("page")
         app.buttons.matching(NSPredicate(format: "label CONTAINS '清晨散步 29'")).firstMatch.tap()
         XCTAssertTrue(web.staticTexts.firstMatch.waitForExistence(timeout: 15))
-        app.buttons["顯示"].tap()
+        app.buttons["顯示設定"].tap()
         app.collectionViews.firstMatch.swipeUp()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH '書寫方向'")).firstMatch.tap()
         app.buttons["直排"].tap()

@@ -32,6 +32,10 @@ import TandemKit
         #expect(Playback.words(.notOnDevice, .unauthorized).contains("Tailscale"))
         #expect(Playback.words(.missing, .online).contains("沒有聲音"))
         #expect(Playback.words(.unreadable, .online).contains("壞了"))
+        #expect(Playback.brief(.notOnDevice, .offline) == "沒網路，聲音沒存")
+        let there = RemotePosition(chapter: 3, chapterTitle: "夜車的窗邊", overall: 0.66, at: .now - 3600)
+        #expect(there.words(chapters: 5) == "1 小時前讀到「夜車的窗邊」，整本的 66%。")
+        #expect(there.words(chapters: 1) == "1 小時前讀到整本的 66%。")
     }
 
     @Test func draggingOnlyPreviewsThenOffersWayBack() {

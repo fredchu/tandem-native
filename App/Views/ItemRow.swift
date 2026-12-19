@@ -11,14 +11,14 @@ struct ItemRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
+            HStack(spacing: 8) {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
-                if !size.isAccessibilitySize { Spacer(minLength: 0) }
-                if let c = item.conflictWords { Text(c).font(.caption) }
+                Spacer(minLength: 0)
+                if !size.isAccessibilitySize { conflict }
                 if let mark { StateMark(kind: mark) }
             }
             .foregroundStyle(palette.tapeDim)
+            if size.isAccessibilitySize { conflict.foregroundStyle(palette.tapeDim) } // 字大時這句很長，自己一行
             Text(item.title)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
@@ -32,6 +32,8 @@ struct ItemRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
     }
+
+    @ViewBuilder private var conflict: some View { if let c = item.conflictWords { Text(c).font(.caption) } }
 
     private var mark: StateMarkKind? {
         guard playback.isCurrent(item.id) else { return item.mark }
@@ -366,7 +368,7 @@ struct EmptyGroup: View {
     private var why: String {
         switch store.status.link {
         case .offline: "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。"
-        case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+        case .unauthorized: SyncStatus.refused + "。"
         case .serverError: "伺服器現在有問題，等一下再試。"
         default: "正在把書櫃搬進手機。"
         }
@@ -375,7 +377,7 @@ struct EmptyGroup: View {
         if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
             Color.clear.overlay(alignment: .topLeading) { // 大字級時比畫面高，從上面開始放、下面切掉
             VStack(alignment: .leading, spacing: 18) {
-                Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk)
+                Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
                 ForEach(0..<6, id: \.self) { n in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("TND-0000").font(.footnote)

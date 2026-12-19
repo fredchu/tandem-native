@@ -33,6 +33,7 @@ private struct ReaderPage: View {
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var passage: Double? // 剛點的那一句，從第幾秒開始
     @State private var panel: ReaderPanel.Tab?
     @State private var draft: MarkDraft?
@@ -77,7 +78,7 @@ private struct ReaderPage: View {
             Button("跳過去") { jumped = true; session?.resolve(.there) }
             Button("留在這裡", role: .cancel) { session?.resolve(.here) }
         } message: { c in
-            Text("\(c.at.formatted(.relative(presentation: .named)))讀到\(c.chapterTitle.isEmpty || session?.chapters.count == 1 ? "" : "「\(c.chapterTitle)」，")全部的 \(Int((c.overall * 100).rounded()))%。要跳過去嗎？")
+            Text(c.words(chapters: session?.chapters.count ?? 0) + "要跳過去嗎？")
         }
     }
 
@@ -116,7 +117,8 @@ private struct ReaderPage: View {
                 .task(id: passage) { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.passage = nil } }
                 .accessibilityIdentifier("reader.fromHere")
             } else if session?.isAway == true {
-                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                Button(typeSize.isAccessibilitySize ? "回去" : "回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                    .accessibilityLabel("回到正在唸的地方")
                     .accessibilityIdentifier("reader.back")
             }
         }
@@ -197,7 +199,7 @@ private struct ReaderPage: View {
         if let session, problem == nil {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
-                Button("顯示", systemImage: "textformat.size") { panel = .display }
+                Button("顯示設定", systemImage: "textformat.size") { panel = .display }
             }
             if let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
                 sound(item)
@@ -357,7 +359,7 @@ private struct ReaderProblem: View {
         case .notOnDevice:
             if full { "手機沒有空間了，存不進來。騰出一些空間再試一次。" }
             else { switch store.status.link {
-            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+            case .unauthorized: SyncStatus.refused + "。"
             case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
             default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
             } }

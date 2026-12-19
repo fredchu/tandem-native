@@ -55,10 +55,23 @@ extension SyncStatus {
         let when = lastSuccess.map { $0.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) }
         return switch link {
         case .offline: when.map { "沒網路，顯示 \($0) 的書櫃" } ?? "沒網路"
-        case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale"
+        case .unauthorized: Self.refused
         case .serverError: when.map { "伺服器有問題，顯示 \($0) 的書櫃" } ?? "伺服器有問題，等一下再試"
         default: ""
         }
+    }
+}
+
+extension SyncStatus { static let refused = "伺服器不認得這支手機，請確認 Tailscale 有打開" }
+
+extension Date {
+    // 系統寫成「1小時前」，數字和中文之間補空格
+    var ago: String { formatted(.relative(presentation: .named)).replacing(/(\d)(?=\p{Han})/) { $0.output.1 + " " } }
+}
+
+extension RemotePosition {
+    func words(chapters: Int) -> String {
+        "\(at.ago)讀到\(chapterTitle.isEmpty || chapters < 2 ? "" : "「\(chapterTitle)」，")整本的 \(Int((overall * 100).rounded()))%。"
     }
 }
 
