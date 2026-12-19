@@ -51,8 +51,19 @@ struct MarkQueue: Codable, Sendable {
 
 extension LibraryStore {
   public func marks(for id: String) -> [ReaderMark] {
+    // 只供畫面顯示，寫入一律用會傳回錯誤的讀取路徑。
+    (try? savedMarks(id)) ?? []
+  }
+
+  // nil 表示本機還沒有這筆資料，只有這時才能採用內文附的畫線。
+  private func savedMarks(_ id: String) throws -> [ReaderMark]? {
     if let list = annotations.lists[id] { return list }
-    return (try? disk?.read("marks/" + id)) ?? []
+    guard let disk else { throw ReaderError.unreadable }
+    return try disk.read("marks/" + id)
+  }
+
+  private func localMarks(_ id: String) throws -> [ReaderMark] {
+    try savedMarks(id) ?? []
   }
 
   @discardableResult
@@ -72,7 +83,7 @@ extension LibraryStore {
   }
 
   public func editMark(_ mark: ReaderMark, note: String?) throws {
-    guard var current = marks(for: mark.item).first(where: { $0.id == mark.id }) else {
+    guard var current = try localMarks(mark.item).first(where: { $0.id == mark.id }) else {
       throw ReaderError.missing
     }
     current.note = cleaned(note)
@@ -94,11 +105,11 @@ extension LibraryStore {
       op.mark.item = id
     }
     queue.pending.append(op)
-    func change(_ id: String, _ mark: ReaderMark) -> [ReaderMark] {
-      marks(for: id).filter { $0.id != mark.id } + (op.delete ? [] : [mark])
+    func change(_ id: String, _ mark: ReaderMark) throws -> [ReaderMark] {
+      try localMarks(id).filter { $0.id != mark.id } + (op.delete ? [] : [mark])
     }
     // 開著的是舊版內文：新版的清單存檔，畫面上的也一起改。
-    let open = id == shown.item ? nil : change(shown.item, shown)
+    let open = id == shown.item ? nil : try change(shown.item, shown)
     try saveMarks(queue, id, change(id, op.mark))
     if let open { show(shown.item, open) }
     if env?.allowsWrites == true { Task { await flush() } }
@@ -129,8 +140,11 @@ extension LibraryStore {
     let convert = annotations.settings.values[id] ?? book.detail.settings?.s2t ?? book.detail.simplified ?? false
     annotations.conversions[id] = convert
     if annotations.lists[id] == nil {
-      let saved: [ReaderMark]? = try? disk?.read("marks/" + id)
-      annotations.lists[id] = saved ?? (try? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData))?.good ?? []
+      do {
+        annotations.lists[id] = try savedMarks(id) ?? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData).good
+      } catch {
+        return  // 保留未載入狀態，下次再讀
+      }
     }
     Task { await refreshMarks(id, convert) }
     Task { await fetchSetting(id) }
@@ -150,7 +164,7 @@ extension LibraryStore {
       list.removeAll { protected.contains($0.id) }
       // 看不懂的那幾條，手機裡有的就留著。連代號都沒有時分不出是哪條，這次一條都不拿掉。
       let known = Set(list.map(\.id)), puzzling = Set(rows.bad.compactMap { $0 }), all = rows.bad.contains(nil)
-      list += marks(for: id).filter { protected.contains($0.id) || !known.contains($0.id) && (all || puzzling.contains($0.id)) }
+      list += try localMarks(id).filter { protected.contains($0.id) || !known.contains($0.id) && (all || puzzling.contains($0.id)) }
       try saveMarks(queue, id, list)
     } catch { judgeSingle(Trouble(error)) }
   }
@@ -165,7 +179,7 @@ extension LibraryStore {
       try moveSetting(from: source, to: id)
       guard !annotations.moved.contains(source) else { continue }
       var queue = annotations.queue
-      let previous = marks(for: source)
+      let previous = try localMarks(source)
       guard !previous.isEmpty || queue.pending.contains(where: { $0.mark.item == source })
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
@@ -176,7 +190,7 @@ extension LibraryStore {
         queue.failed[i].origin = queue.failed[i].origin ?? source
         queue.failed[i].mark.item = id
       }
-      var list = marks(for: id)
+      var list = try localMarks(id)
       let known = Set(list.map(\.id))
       for var mark in previous where !known.contains(mark.id) {
         mark.item = id
@@ -209,6 +223,7 @@ extension LibraryStore {
   func flushMarks() async -> Trouble? {
     guard let env, env.allowsWrites, !annotations.queue.retry.waits else { return nil }
     while let first = annotations.queue.pending.first, !Task.isCancelled {
+      do { _ = try savedMarks(first.mark.item) } catch { return .storage }
       var failed = false
       do {
         if let sendMark { try await sendMark(first) } else { try await first.send(env) }

@@ -314,10 +314,11 @@ public final class PlaybackController {
         if !finished, mine == job, opened, core.seeking == s { return lost(s) }
       }
       guard mine == job, case .settled(let done) = core.seekCompleted(s, finished: finished) else { return }
-      sampled.sec = elapsed
       if done.reason == .user {
         record()
         push()
+      } else {
+        sampled.sec = elapsed
       }
       apply()
       showPhase()
@@ -431,7 +432,6 @@ public final class PlaybackController {
     record()
   }
   private func record() {
-    sampled = (elapsed, .now)
     moveOn()
     guard let store, let id = itemID else { return }
     let here = store.records[id]?.local, cue = cue(at: elapsed)
@@ -440,7 +440,7 @@ public final class PlaybackController {
     p.sec = elapsed
     if duration > 0 { p.all = min(1, elapsed / duration) }
     if let cue, here?.cue == cue.id { (p.off, p.ctx, p.frac) = (here?.off, here?.ctx, here?.frac) }
-    store.read(id, p)
+    if store.read(id, p) { sampled = (elapsed, .now) }
   }
   /// 手上這一項在伺服器換了新版：改認新的編號，畫面才找得到它。聲音照舊，不打斷。
   func moveOn() {

@@ -257,9 +257,12 @@ public final class ReaderSession {
 
   private func save() {
     guard moved, let position, let store else { return }
+    if store.playback.owns(id) {
+      moved = false  // 播放器負責進度，暫停後也不要補寫這次捲動
+      return
+    }
+    guard store.read(id, position) else { return }
     moved = false
-    guard !store.playback.owns(id) else { return }  // 正在播，進度由播放器寫
-    store.read(id, position)
     store.playback.follow(id, position)
   }
 
@@ -417,8 +420,9 @@ extension LibraryStore {
     update(id) { $0.conflict = there }
   }
   // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
-  func read(_ id: String, _ position: Position) {
-    update(id) { row in
+  @discardableResult func read(_ id: String, _ position: Position) -> Bool {
+    guard disk != nil, records[id] != nil else { return false }
+    return update(id) { row in
       let base = row.baseAt ?? row.entry.progress?.at ?? 0
       row.baseAt = base
       row.local = position
