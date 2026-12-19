@@ -24,7 +24,7 @@ struct ItemRow: View {
                 .foregroundStyle(.white)
                 .lineLimit(size.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(visualMeta).font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
+            numbered.font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
             if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).padding(.top, 4) }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -56,15 +56,17 @@ struct ItemRow: View {
         return p
     }
 
-    private var visualMeta: AttributedString {
+    // 號碼用窄體，其他照舊。一段一段接起來，不用 AttributedString：它第一次用要先備好一大套屬性
+    private var numbered: Text {
         let value = metadata.joined(separator: size.isAccessibilitySize ? "\n" : " · ")
-        var text = AttributedString(value)
-        for match in value.matches(of: /[0-9%]+/) {
-            if let range = Range(match.range, in: text) {
-                text[range].font = .numeral(14, relativeTo: .footnote, bold: false)
-            }
+        let number: (Character) -> Bool = { $0.isASCII && $0.isNumber || $0 == "%" }
+        var out = Text(verbatim: ""), rest = value[...]
+        while let first = rest.first {
+            let part = rest.prefix { number($0) == number(first) }
+            rest = rest[part.endIndex...]
+            out = Text("\(out)\(number(first) ? Text(verbatim: String(part)).font(.numeral(14, relativeTo: .footnote, bold: false)) : Text(verbatim: String(part)))")
         }
-        return text
+        return out
     }
 
     private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + [item.conflictWords, mark?.label].compactMap(\.self)).joined(separator: "，") }

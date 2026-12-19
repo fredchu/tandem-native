@@ -31,8 +31,9 @@ struct ShelfView: View {
 
     var body: some View {
         @Bindable var settings = settings
+        let shown = groups.isEmpty ? make() : groups // 第一遍就要有，不要先畫一張空的
         NavigationStack {
-            GroupPager(shelf: shelf, groups: groups) { arranging = true }
+            GroupPager(shelf: shelf, groups: shown) { arranging = true }
                 .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
                 .tapeTitle(title)
@@ -209,41 +210,45 @@ struct GroupStrip: View {
     let pick: (String) -> Void
     let arrange: () -> Void
     @Environment(\.palette) private var palette
-    @State private var frames: [String: CGRect] = [:]
+    @Environment(\.dynamicTypeSize) private var size
     @State private var position = ScrollPosition()
     @State private var viewport = 0.0
-    @State private var content = 0.0
     @State private var more = false
     @State private var whole = 0.0
     @State private var button = 48.0 // 「整理」多寬，字級大時會變寬
-    @State private var words: [String: Double] = [:]
     // 裝不下時把每組撐開一點，讓邊緣切在某一組的字上，一看就知道右邊還有
-    private var stretch: Double { Indicator.stretch(words: groups.map { words[$0.id] ?? 0 }, room: whole - 32 - button) }
+    // 字寬直接算，不等畫出來再量：量一次就要整個畫面重排一次，開 App 時特別慢
+    private var widths: [Double] {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize, weight: .semibold)
+        let words = groups.map { Double(ceil(($0.title as NSString).size(withAttributes: [.font: font]).width)) }
+        let stretch = Indicator.stretch(words: words, room: whole - 32 - button)
+        return words.map { max($0 + 28 + stretch, 44) }
+    }
     @AccessibilityFocusState private var focus: String?
 
-    nonisolated private static let space = "strip"
-
     var body: some View {
-        let ordered = groups.compactMap { frames[$0.id] }
-        let pill = ordered.count == groups.count ? Indicator.frame(progress: pager.progress, frames: ordered) : nil
+        let widths = widths
+        var x = 0.0
+        let frames = widths.map { w in defer { x += w + 2 }; return CGRect(x: x, y: 0, width: w, height: 44) }
+        let content = x - 2 + 8
+        let pill = Indicator.frame(progress: pager.progress, frames: frames)
         HStack(spacing: 0) {
             ScrollView(.horizontal) {
-                ZStack(alignment: .topLeading) {
-                    labels(palette.tapeInk, active: true)
-                    if let pill {
-                        // 同一排字畫兩次：底片蓋到哪裡，墨字就露到哪裡
-                        ZStack(alignment: .topLeading) {
-                            Capsule().fill(.white).frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY)
-                            labels(Color(hex: 0x1A1A1A), active: false)
-                                .mask(alignment: .topLeading) { Capsule().frame(width: pill.width, height: pill.height).offset(x: pill.minX, y: pill.minY) }
+                labels(palette.tapeInk, widths, active: true)
+                    .overlay(alignment: .topLeading) {
+                        if let pill {
+                            // 同一排字畫兩次：底片蓋到哪裡，墨字就露到哪裡
+                            ZStack(alignment: .topLeading) {
+                                Capsule().fill(.white).frame(width: pill.width).offset(x: pill.minX)
+                                labels(Color(hex: 0x1A1A1A), widths, active: false)
+                                    .mask(alignment: .topLeading) { Capsule().frame(width: pill.width).offset(x: pill.minX) }
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
                     }
-                }
-                .coordinateSpace(.named(Self.space))
                 .padding(4)
-                .onGeometryChange(for: Double.self) { $0.size.width } action: { content = $0 }
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("groupStrip")
@@ -251,7 +256,7 @@ struct GroupStrip: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.x + $0.containerSize.width < $0.contentSize.width - 1 } action: { more = $1 }
             .onGeometryChange(for: Double.self) { $0.size.width } action: { viewport = $0 }
-            .frame(maxWidth: content > 0 ? content : nil) // 裝不滿就縮到內容寬
+            .frame(maxWidth: content) // 裝不滿就縮到內容寬
             // 右邊還有分組時，尾端淡掉，剛好切在兩組中間也看得出來
             .mask { HStack(spacing: 0) { Rectangle(); LinearGradient(colors: [.black, more ? .clear : .black], startPoint: .leading, endPoint: .trailing).frame(width: 18) } }
             Button("整理", systemImage: "slider.horizontal.3", action: arrange)
@@ -272,16 +277,15 @@ struct GroupStrip: View {
         }
     }
 
-    private func labels(_ color: Color, active: Bool) -> some View {
+    private func labels(_ color: Color, _ widths: [Double], active: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(Array(groups.enumerated()), id: \.element.id) { i, g in
                 Button { pick(g.id) } label: {
                     Text(g.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(color)
-                        .onGeometryChange(for: Double.self) { $0.size.width } action: { if active { words[g.id] = $0 } }
-                        .padding(.horizontal, 14 + stretch / 2).frame(minWidth: 44, minHeight: 44).contentShape(.capsule)
+                        .fixedSize()
+                        .frame(width: widths[i]).frame(minHeight: 44).contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { if active { frames[g.id] = $0 } }
                 .accessibilityLabel("\(g.title)，第 \(i + 1) 組，共 \(groups.count) 組，\(g.count) 篇")
                 .accessibilityAdjustableAction { way in
                     guard let next = Indicator.step(from: g.id, by: way == .increment ? 1 : -1, in: groups.map(\.id)) else { return }
