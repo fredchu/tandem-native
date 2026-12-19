@@ -213,6 +213,51 @@
       await session.close()
     }
 
+    // 上下列收起來，內文卡變高，剩下的一次全露出來：沒有捲動事件，也要算讀到底。
+    @Test func growingTallerToTheEndCountsAsTheEnd() async throws {
+      let s = await store(text("短文", 22))
+      let session = try await s.openReader("a")
+      var scrolls = [ReaderScroll]()
+      session.onScroll = { scrolls.append($0) }
+      await show(session)
+      let spare = await js(session, "const m=document.querySelector('main');return m.scrollHeight-m.clientHeight") as? Int ?? 0
+      #expect(spare > 60)
+      await scroll(session, spare - 50)
+      await wait { s.records["a"]?.local != nil }
+      #expect(scrolls == [.down] && (s.records["a"]?.local?.all ?? 1) < 0.995)
+      session.webView.frame.size.height += 100
+      await wait { scrolls.last == .bottom }
+      await wait { s.records["a"]?.local?.all == 1 }
+      #expect(scrolls == [.down, .bottom] && session.overall == 1)
+      // 列又放回來，卡變矮：不重複通知，進度也不倒退。
+      session.webView.frame.size.height -= 100
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(scrolls == [.down, .bottom] && s.records["a"]?.local?.all == 1)
+      await session.close()
+    }
+    // 沒捲過，只是卡變高：看得到「到底」，但不替使用者記進度。
+    @Test func growingTallerUntouchedDoesNotSave() async throws {
+      let s = await store(text("短文", 12))
+      let session = try await s.openReader("a")
+      await show(session)
+      let spare = await js(session, "const m=document.querySelector('main');return m.scrollHeight-m.clientHeight") as? Int ?? 0
+      #expect((1..<400).contains(spare), "\(spare)")
+      #expect(session.overall < 0.995)
+      session.webView.frame.size.height += 400
+      await wait { session.overall == 1 }
+      await session.close()
+      #expect(s.records["a"]?.local == nil)
+    }
+    // 一開就整篇裝得下：一開就是到底，「下一篇」看的就是這個數字。
+    @Test func fittingArticleOpensAtTheEnd() async throws {
+      let s = await store(text("短文", 3))
+      let session = try await s.openReader("a")
+      await show(session)
+      await wait { session.overall == 1 }
+      #expect(session.overall == 1)
+      await session.close()
+      #expect(s.records["a"]?.local == nil)
+    }
     @Test func conflictAsksThenJumps() async throws {
       let s = await store()
       s.update("a") {
@@ -319,6 +364,26 @@
       try await Task.sleep(for: .milliseconds(300))
       #expect(await page(session).contains("這是第3章"))
       #expect(await notice(session) == "")
+      await session.close()
+    }
+    // 按「跳過去」，那一章還沒存、伺服器又慢：馬上看得出在抓。
+    @Test func slowJumpSaysSoAtOnce() async throws {
+      let (s, session) = try await halfBook()
+      await server.set(down: [])
+      await server.hold("/doc/a/5")
+      s.update("a") { $0.conflict = Position(ch: 5, all: 0.9, at: 200) }
+      s.patience = .milliseconds(1500)
+      let start = ContinuousClock.now
+      session.resolve(.there)
+      await wait { await notice(session).contains("正在抓這一章") }
+      #expect(ContinuousClock.now - start < .seconds(1))
+      await wait { await notice(session).contains("還沒存進手機") }  // 等太久就換成說明
+      #expect(session.conflict != nil && session.chapter == 2)
+      session.resolve(.there)
+      await wait { await notice(session).contains("正在抓這一章") }
+      await server.release()
+      await wait { session.chapter == 5 }
+      #expect(await notice(session) == "" && session.conflict == nil)
       await session.close()
     }
     @Test func brokenChapterSaysItCannotOpen() async throws {
