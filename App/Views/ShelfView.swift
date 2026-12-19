@@ -162,13 +162,16 @@ struct GroupStrip: View {
             .padding(4)
         }
         .scrollIndicators(.hidden)
+        .accessibilityIdentifier("groupStrip")
         .scrollPosition($position)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { viewport = $0 }
+        .frame(maxWidth: ordered.last.map { $0.maxX + 8 }) // 裝不滿就縮到內容寬
         .clipShape(.capsule)
         .glassEffect(.regular.tint(palette.tape.opacity(0.55)), in: .capsule)
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: pill) { _, p in
             guard let p, let last = ordered.last, viewport > 0 else { return }
             position.scrollTo(x: Indicator.offset(center: p.midX + 4, viewport: viewport, content: last.maxX + 8))

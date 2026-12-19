@@ -8,7 +8,7 @@ struct ItemRow: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 1) {
             let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
@@ -25,8 +25,7 @@ struct ItemRow: View {
             Text(visualMeta).font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
             if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).padding(.top, 4) }
         }
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
@@ -63,6 +62,21 @@ struct ItemRow: View {
     }
 
     private var spoken: String { ([CatNo.text(item.no), item.title] + metadata + (item.hasConflict ? ["另一台讀到別處"] : []) + (mark.map { [$0.label] } ?? [])).joined(separator: "，") }
+}
+
+// 三張清單（文章、在讀、搜尋）共用的疏密
+extension View {
+    func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0) }
+    func tapeRow() -> some View { modifier(TapeRow()) }
+    func tapeHeader() -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16)) }
+}
+
+private struct TapeRow: ViewModifier {
+    @Environment(\.palette) private var palette
+    func body(content: Content) -> some View {
+        content.listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+            .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+    }
 }
 
 struct ProgressLine: View {
@@ -111,17 +125,16 @@ struct ItemList: View {
                             NavigationLink(value: item.id) { ItemRow(item: item, showsSource: group.id == ItemGroup.all) }
                                 .navigationLinkIndicatorVisibility(.hidden)
                                 .contextMenu { ItemMenu(item: item) }
-                                .listRowBackground(palette.tape)
-                                .listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+                                .tapeRow()
                                 .onAppear { visible.ids.insert(item.id) }
                                 .onDisappear { visible.ids.remove(item.id) }
                         }
                     } header: {
-                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk)
+                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader()
                     }
                 }
             }
-            .listStyle(.plain)
+            .tapeList()
             .contentMargins(.top, insets.top, for: .scrollContent)
             .contentMargins(.bottom, insets.bottom, for: .scrollContent)
             .contentMargins(.vertical, insets, for: .scrollIndicators)

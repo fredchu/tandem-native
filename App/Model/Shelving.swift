@@ -128,3 +128,8 @@ enum Shelving {
             .sorted { $0.firstSeen != $1.firstSeen ? $0.firstSeen > $1.firstSeen : $0.id < $1.id }
     }
 }
+
+extension LibraryItem {
+    // 只有一章的文章不講章次
+    var chapterLine: String? { chapters < 2 ? nil : progressChapter.map { "第\u{a0}\($0 + 1)\u{a0}章" } }
+}

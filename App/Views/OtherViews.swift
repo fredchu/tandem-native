@@ -23,7 +23,7 @@ struct HomeView: View {
                     rows("新進來的 · " + section.title, section.items)
                 }
             }
-            .listStyle(.plain)
+            .tapeList()
             .tapeBackground()
             .refreshable { await store.refresh() }
             .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup() } }
@@ -53,9 +53,9 @@ struct HomeView: View {
                     NavigationLink(value: item.id) { ItemRow(item: item) }
                         .navigationLinkIndicatorVisibility(.hidden)
                         .contextMenu { ItemMenu(item: item) }
-                        .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+                        .tapeRow()
                 }
-            } header: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white) }
+            } header: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white).tapeHeader() }
         }
     }
 }
@@ -91,7 +91,7 @@ struct ResumeCard: View {
                 let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                 layout {
                     if !item.author.isEmpty { Text(item.author) }
-                    if let chapter = item.progressChapter { Text("第 \(chapter + 1) 章") }
+                    if let chapter = item.chapterLine { Text(chapter) }
                     if let date = item.progressAt { Text(date, format: .relative(presentation: .named)) }
                 }
                 .font(.subheadline).foregroundStyle(palette.ink2)
@@ -208,9 +208,9 @@ struct SearchView: View {
             List(hits) { item in
                 NavigationLink(value: item.id) { ItemRow(item: item) }
                     .navigationLinkIndicatorVisibility(.hidden).contextMenu { ItemMenu(item: item) }
-                    .listRowBackground(palette.tape).listRowSeparatorTint(palette.tapeLine.opacity(0.45))
+                    .tapeRow()
             }
-            .listStyle(.plain)
+            .tapeList()
             .tapeBackground()
             .overlay {
                 if query.allSatisfy(\.isWhitespace) {

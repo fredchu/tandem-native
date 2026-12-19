@@ -75,3 +75,33 @@ extension ShelfTests {
         capture("results")
     }
 }
+
+extension ShelfTests {
+    // 17e 預設字級：分頁列上方至少完整看得到七篇，每列可點高度 44pt 以上
+    @MainActor func testSevenArticlesFitOnScreen() {
+        launch()
+        app.tabBars.buttons["文章"].tap()
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-'"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 3))
+        let strip = app.scrollViews["groupStrip"].frame.maxY, bar = app.tabBars.firstMatch.frame.minY
+        let frames = rows.allElementsBoundByIndex.map(\.frame)
+        let width = app.windows.firstMatch.frame.width
+        // 隔壁分組已先載入，只算這一頁的
+        let full = frames.filter { $0.minX >= 0 && $0.maxX <= width && $0.minY >= strip && $0.maxY <= bar }
+        XCTAssertGreaterThanOrEqual(full.count, 7, "\(strip) \(bar) \(full)")
+        XCTAssertTrue(full.allSatisfy { $0.height >= 44 }, "\(full)")
+    }
+
+    // 分組少時玻璃列縮到內容寬；裝不下時才拉滿
+    @MainActor func testShortStripHugsContent() {
+        launch()
+        let width = app.windows.firstMatch.frame.width
+        app.tabBars.buttons["書"].tap()
+        let strip = app.scrollViews["groupStrip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 3))
+        XCTAssertLessThan(strip.frame.width, width - 60)
+        app.tabBars.buttons["文章"].tap()
+        XCTAssertTrue(app.buttons["group.市場週記"].waitForExistence(timeout: 3))
+        XCTAssertEqual(strip.frame.width, width - 32, accuracy: 2)
+    }
+}

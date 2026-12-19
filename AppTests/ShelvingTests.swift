@@ -110,4 +110,13 @@ import Testing
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 15))!
         #expect(Shelving.title(Shelving.parse("2026-12-12"), now: now, calendar: cal) == "12 月")
     }
+
+    @Test func chapterOnlyShownWhenThereAreSeveral() {
+        var one = item("a", .md, "專欄"); one.progressChapter = 0
+        var many = item("b", .epub, "書庫"); many.chapters = 12; many.progressChapter = 2
+        #expect(one.chapterLine == nil)
+        #expect(many.chapterLine == "第\u{a0}3\u{a0}章")
+        many.progressChapter = nil
+        #expect(many.chapterLine == nil)
+    }
 }
