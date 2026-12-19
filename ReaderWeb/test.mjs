@@ -118,3 +118,39 @@ test('五色與排版設定可即時切換',async t=>{
   await p.evaluate(()=>reader.apply({theme:'night',fontSize:18,lineHeight:1.8,topInset:0,bottomInset:0,typography:{vertical:'on',font:'kai'}}))
   assert.equal(await p.locator('body').getAttribute('data-flow'),'vrl')
 })
+
+test('字體檔晚到，翻頁的頁數、位置和遮罩還是對的',async t=>{
+  const browser=await webkit.launch()
+  t.after(()=>browser.close())
+  const p=await browser.newPage({viewport:{width:390,height:650}})
+  let late=0
+  await p.route('http://reader.test/**',async r=>{
+    const path=new URL(r.request().url()).pathname.slice(1)
+    if(path.startsWith('api/'))return r.fulfill({json:{html:Array.from({length:120},(_,i)=>`<p>第${i}段 ${'The quick brown fox jumps over the lazy dog and 清晨的河岸 wakes up. '.repeat(i%4+1)}</p>`).join('')}})
+    if(path.endsWith('.woff2')){
+      late++
+      await new Promise(done=>setTimeout(done,1500))  // 比開文章最多等的一秒還久
+    }
+    const body=readFileSync(assets+path)
+    await r.fulfill({body:path==='index.html'?body.toString().replace(/<meta http-equiv.*?>/,''):body,
+      contentType:{html:'text/html',css:'text/css',js:'text/javascript'}[path.split('.').pop()]??'font/woff2'})
+  })
+  await p.goto('http://reader.test/index.html')
+  const style=lineHeight=>({theme:'night',fontSize:17,lineHeight,topInset:0,bottomInset:0,typography:{font:'serif',layout:'pages'}})
+  const see=()=>p.evaluate(async()=>{
+    await new Promise(done=>setTimeout(done,300))
+    const m=document.querySelector('main')
+    return [m.scrollHeight,m.scrollTop,document.querySelector('article').style.clipPath]
+  })
+  const item={id:'a',kind:'md',title:'',chapters:[{title:'',chars:1}]}
+  await p.evaluate(([item,style])=>reader.start(item,[],{ch:0,off:5000},style),[item,style(1.85)])
+  const early=await see()
+  assert.equal(await p.evaluate(()=>document.fonts.status),'loading')
+  await p.waitForFunction(()=>document.fonts.status==='loaded')
+  const settled=await see()
+  assert.ok(late>0)
+  assert.notEqual(settled[0],early[0])
+  await p.evaluate(style=>reader.apply(style),style(2))
+  await p.evaluate(style=>reader.apply(style),style(1.85))
+  assert.deepEqual(await see(),settled)
+})

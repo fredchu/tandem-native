@@ -176,6 +176,34 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertEqual(stepper.value as? String, "18", app.debugDescription)
     }
 
+    // 從顯示設定換字體，關掉面板就看得到；離開再打開也還是那個字體
+    @MainActor func testFontSwitch() async throws {
+        try await launch()
+        open("巷口的書店")
+        var seen = Set<Data>()
+        for name in ["黑體", "明體", "楷體"] {
+            app.buttons["顯示設定"].tap()
+            let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '字體'")).firstMatch
+            XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+            for _ in 0 ..< 4 where !(picker.exists && picker.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+            picker.tap()
+            let choice = app.buttons[name].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            choice.tap()
+            app.buttons["完成"].tap()
+            XCTAssertTrue(app.buttons["完成"].waitForNonExistence(timeout: 5))
+            sleep(1)
+            shot("font-" + name)
+            seen.insert(app.webViews.firstMatch.screenshot().pngRepresentation)
+        }
+        XCTAssertEqual(seen.count, 3)
+        app.terminate()
+        try await launch(fresh: false)
+        open("巷口的書店")
+        sleep(1)
+        shot("font-again")
+    }
+
     @MainActor func testEndOffersNext() async throws {
         try await launch()
         app.tabBars.buttons["文章"].tap()

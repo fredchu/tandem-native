@@ -72,6 +72,7 @@ function pin(){
 }
 // 內文的圖與字型都在本機，等它們排好再定位，不然位置會被推走
 function settled(){
+  root.offsetHeight  // 先排版，字體檔才會開始載，不然 ready 會以為不用等
   const images=[...root.querySelectorAll('img')].map(img=>{
     img.loading='eager'
     return img.complete?null:new Promise(done=>{
@@ -135,6 +136,7 @@ async function openAt(n:number,pos:any){
   delete lastGood.anchor
   place(pos)
   loading=false
+  again()
   voice.opened()
   return true
 }
@@ -166,6 +168,10 @@ function restore(){
   place(p)
   voice.check()
 }
+// 排的時候附的字體檔還沒載好，字寬會變，載好再排一次。WebKit 不送 loadingdone，只能等 ready
+function again(){
+  if(document.fonts.status==='loading')void document.fonts.ready.then(()=>{if(!loading&&measurable())restore()})
+}
 let look=''
 function apply(style:any){
   const html=document.documentElement
@@ -173,7 +179,7 @@ function apply(style:any){
   for(const [key,value] of Object.entries({fs:style.fontSize+'px',lh:String(style.lineHeight),top:style.topInset+'px',bottom:style.bottomInset+'px'}))
     html.style.setProperty('--'+key,value)
   const next=style.fontSize+' '+style.lineHeight+' '+layout.apply(style.typography)
-  if(book&&!loading&&next!==look)restore()
+  if(book&&!loading&&next!==look){restore();again()}
   look=next
 }
 ;(window as any).reader={

@@ -727,4 +727,106 @@
       print("示範書庫 \(s.items.count) 項離線全開，最慢 \(slowest) 秒；\(reopened) 項夠長，重開回到原位")
     }
   }
+
+// 放在最後：前面多開幾次文章，crashedPageComesBackToTheSamePlace 就弄不死網頁程序（原版也會）。
+// 模擬器借得到 Mac 的明體與楷體，看起來正常不算數，要證明畫字的是我們附的檔。
+extension WebViewTests {
+  nonisolated static let fonts = [("serif", "Noto Serif TC"), ("kai", "LXGW WenKai TC")]
+  func style(_ font: String, pages: Bool = false) -> ReaderStyle {
+    var style = ReaderStyle()
+    style.typography.font = font
+    style.typography.layout = pages ? "pages" : "scroll"
+    return style
+  }
+  // 英文的字寬每套字體不同，換字體一定會重排。
+  var mixed: String {
+    (0..<120).map { "<p id='p\($0)'>第\($0)段 \(String(repeating: "The quick brown fox jumps over the lazy dog and 清晨的河岸 wakes up with a quiet murmur. ", count: $0 % 4 + 1))</p>" }.joined()
+  }
+  // 沒有錯就回空字串。把附的檔另外用一個名字載進來，跟內文實際用的字一點一點比。
+  func wrong(_ session: ReaderSession, _ family: String) async -> String {
+    await js(session, """
+      const family='\(family)',clean=s=>s.replace(/['"]/g,'')
+      const used=getComputedStyle(document.querySelector('#p0')).fontFamily
+      if(clean(used.split(',')[0])!==family)return '排第一的不是附的字體：'+used
+      const rules=[...document.styleSheets].flatMap(s=>[...s.cssRules]).filter(r=>r instanceof CSSFontFaceRule&&clean(r.style.getPropertyValue('font-family'))===family)
+      if(!rules.length)return '沒有附字體檔'
+      if(rules.some(r=>r.cssText.includes('local(')))return '會借用裝置上的字體'
+      document.body.offsetHeight  // 先排版，字體檔才會開始載
+      await document.fonts.ready
+      const faces=[...document.fonts].filter(f=>clean(f.family)===family)
+      if(!faces.some(f=>f.status==='loaded'))return '字體檔沒有載入'
+      if(faces.some(f=>f.status==='error'))return '有字體檔載入失敗'
+      const draw=(font,c)=>{
+        const x=Object.assign(document.createElement('canvas'),{width:80,height:80}).getContext('2d')
+        x.font='60px '+font
+        x.fillText(c,8,62)
+        return x.getImageData(0,0,80,80).data.join()
+      }
+      for(const c of ['第','清','g']){
+        const n=c.codePointAt(0)
+        const rule=rules.find(r=>r.style.getPropertyValue('unicode-range').split(',').some(p=>{
+          const [a,b]=p.trim().slice(2).split('-').map(v=>parseInt(v,16))
+          return n>=a&&n<=(b||a)
+        }))
+        const url=rule?.cssText.match(/url\\("?([^")]+)/)?.[1]
+        if(!url)return '沒有「'+c+'」的字體檔'
+        const probe=new FontFace('probe'+n,'url('+new URL(url,rule.parentStyleSheet.href)+')')
+        document.fonts.add(await probe.load())
+        const ours=draw('probe'+n,c)
+        document.fonts.delete(probe)
+        if(draw(used,c)!==ours)return '「'+c+'」不是用附的檔畫的'
+        if(draw('"PingFang TC"',c)===ours)return '「'+c+'」跟黑體一樣，量法沒有用'
+      }
+      return ''
+      """) as? String ?? "沒有結果"
+  }
+
+  @Test(arguments: fonts) func bundledFontDrawsTheText(_ font: String, _ family: String) async throws {
+    let s = await store(mixed)
+    // 打開前就選好
+    let first = try await s.openReader("a")
+    first.apply(style(font))
+    await show(first)
+    let early = await wrong(first, family)
+    #expect(early == "")
+    await first.close()
+    // 打開後才換
+    let second = try await s.openReader("a")
+    second.apply(style("sans"))
+    await show(second)
+    second.apply(style(font))
+    await wait { await js(second, "return document.body.dataset.font") as? String == font }
+    let switched = await wrong(second, family)
+    #expect(switched == "")
+    await second.close()
+  }
+
+  // 字體晚到會重排：翻頁的遮罩、位置要跟字體早就在的時候一樣。
+  @Test(arguments: fonts) func lateFontKeepsThePage(_ font: String, _ family: String) async throws {
+    let s = await store(mixed)
+    let session = try await s.openReader("a")
+    session.apply(style("sans", pages: true))
+    await show(session)
+    await scroll(session, 4000)
+    await wait { s.records["a"]?.local != nil }
+    let place = await top(session)
+    let state = "document.body.offsetHeight;await document.fonts.ready;await new Promise(d=>setTimeout(d,400));const m=document.querySelector('main');return [m.scrollHeight,m.scrollTop,document.querySelector('article').style.clipPath].join(' ')"
+    let before = (await js(session, state) as? String)?.split(separator: " ").first
+    session.apply(style(font, pages: true))
+    let late = await js(session, state) as? String
+    // 明體的英文比較寬，頁數真的變了，這個測試才有意義。楷體剛好跟黑體差不多寬。
+    if font == "serif" { #expect(late?.split(separator: " ").first != before) }
+    #expect(abs(await top(session) - place) <= 1)
+    // 字體都在了，用同樣的設定再排一次，結果要一模一樣。
+    var other = style(font, pages: true)
+    other.lineHeight = 2
+    session.apply(other)
+    session.apply(style(font, pages: true))
+    let again = await js(session, state) as? String
+    #expect(again == late)
+    let problem = await wrong(session, family)
+    #expect(problem == "")
+    await session.close()
+  }
+}
 #endif
