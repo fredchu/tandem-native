@@ -133,8 +133,9 @@ import Testing
   }
 
   // 文章改過內容、編號換了。離線時畫的線、正開著的舊版都要對。
+  // 會改示範站的書庫，同時跑的離線測試會受影響，所以要單獨跑：TANDEM_CHANGES_DEMO=1。
   @Test func replacedArticleKeepsTheSameWords() async throws {
-    guard let s = try await device(), let env = s.env, let port = env.baseURL.port else { return }
+    guard ProcessInfo.processInfo.environment["TANDEM_CHANGES_DEMO"] == "1", let s = try await device(), let env = s.env, let port = env.baseURL.port else { return }
     let books = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../../build/demo-\(port)/.data/books").standardizedFileURL
     let name = "換版測試\(UUID().uuidString.prefix(6))"
@@ -189,5 +190,8 @@ import Testing
     #expect(again.marks(for: new).map(text) == there.map(text))
     for m in there { try s.deleteMark(m) }
     await settle(s)
+    // 刪掉測試文章並重掃，不然書櫃上會留一篇打不開的。
+    try FileManager.default.removeItem(at: file)
+    try await rescan()
   }
 }
