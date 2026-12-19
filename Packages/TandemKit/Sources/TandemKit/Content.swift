@@ -354,7 +354,11 @@ struct Pictures: Sendable {
         while next < wanted.count, streak.allows(running: next - turn) {
           let (i, path) = (next, wanted[next])
           group.addTask {
-            do { return (i, .success(try await fetch(path))) } catch { return (i, .failure(error)) }
+            // 一定要先接住再組起來。寫成一行，Release 編出來的 i 會全部變成 0（swiftlang/swift#93209）。
+            do {
+              let bytes = try await fetch(path)
+              return (i, .success(bytes))
+            } catch { return (i, .failure(error)) }
           }
           next += 1
         }
