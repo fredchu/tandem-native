@@ -586,6 +586,45 @@
       await session.close()
     }
 
+    // 真實規模（Tools/demo/scale.mjs）：全部存好後斷線，從資料夾重開，逐篇打開看有沒有字。
+    @Test func everyScaledItemOpensOffline() async throws {
+      guard let port = ProcessInfo.processInfo.environment["TANDEM_SCALE_PORT"].flatMap(Int.init) else { return }
+      let env = TandemEnvironment(
+        baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: f.root, allowsWrites: false)
+      let first = LibraryStore(environment: env)
+      first.wifi = true
+      _ = await first.backgroundUpdate()
+      for item in first.items where item.text != .complete { await first.cache(item.id) }
+      let s = LibraryStore(environment: env)
+      s.fetch = { _ in throw URLError(.notConnectedToInternet) }
+      await s.refresh()
+      var bad = [String](), slow = [Double]()
+      for item in s.items {
+        let start = Date()
+        guard let session = try? await s.openReader(item.id) else {
+          bad.append(item.id + " 打不開")
+          continue
+        }
+        window.isHidden = false
+        session.webView.frame = window.bounds
+        window.addSubview(session.webView)
+        // 最多等一分鐘，分清楚是慢還是真的開不了。
+        for _ in 0..<6000 where !session.isReady && session.failure == nil { try await Task.sleep(for: .milliseconds(10)) }
+        slow.append(Date().timeIntervalSince(start))
+        guard session.isReady else {
+          bad.append("\(item.id) 一直沒出來 \(String(describing: session.failure))")
+          continue
+        }
+        let length = await js(session, "return document.querySelector('.bk').innerText.length") as? Int ?? 0
+        if length <= 50 || session.chapters.count != item.chapters { bad.append("\(item.id) 內文 \(length) 字") }
+        session.webView.removeFromSuperview()
+        await session.close()
+      }
+      slow.sort()
+      print("示範書庫放大版 \(s.items.count) 項離線逐篇開，有問題 \(bad.count)；一般 \(slow[slow.count / 2]) 秒，最慢 \(slow.last!) 秒")
+      #expect(s.items.count == first.items.count && s.items.count > 1200 && bad.isEmpty, "\(bad.prefix(5))")
+    }
+
     // 真的示範書庫：同步後斷線，每一項都要打得開、有字。
     @Test func everyDemoItemOpensOffline() async throws {
       guard let port = ProcessInfo.processInfo.environment["TANDEM_DEMO_TEST_PORT"].flatMap(Int.init)

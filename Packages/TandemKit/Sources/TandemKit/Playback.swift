@@ -548,15 +548,16 @@ extension LibraryStore {
   func sound(_ id: String, online: Bool = true) async throws(ReaderError) -> Sound {
     guard let env, let row = records[id] else { throw .missing }
     var book = await load(id, root: env.root)
+    var trouble: Trouble?
     if book == nil, online, row.visible {
-      let trouble = await attempt {
+      trouble = await attempt {
         await self.cache(id, first: (row.local ?? row.entry.progress)?.ch ?? 0)
       }
       judgeSingle(trouble)
       if trouble == .content { throw .unreadable }
       book = await load(id, root: env.root)
     }
-    guard let book else { throw .notOnDevice }
+    guard let book else { throw notSaved(trouble, env.root) }
     let root = env.root
     guard let sound = await Task.detached(operation: { Sound(book, root: root) }).value else { throw .missing }
     return sound

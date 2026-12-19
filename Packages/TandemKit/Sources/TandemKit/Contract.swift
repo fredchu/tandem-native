@@ -80,7 +80,7 @@ public struct TandemEnvironment: Sendable {
     }
 }
 
-public enum ReaderError: Error, Equatable, Sendable { case notOnDevice, missing, unreadable }
+public enum ReaderError: Error, Equatable, Sendable { case notOnDevice, noSpace, missing, unreadable } // noSpace：有網路也抓得到，但手機空間滿了存不進來
 
 public struct Chapter: Hashable, Sendable {
     public struct Sub: Hashable, Sendable {

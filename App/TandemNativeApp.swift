@@ -14,10 +14,10 @@ struct TandemNativeApp: App {
     init() {
         let store = Self.makeStore()
         _store = State(initialValue: store)
+        let playback = Playback(store.playback)
+        _playback = State(initialValue: playback)
         #if DEBUG
-        _playback = State(initialValue: CommandLine.arguments.contains("-demo") || CommandLine.arguments.contains("-playing") ? DemoPlayback.make(store.items) : Playback())
-        #else
-        _playback = State(initialValue: Playback())
+        DemoPlayback.begin(playback, store.items)
         #endif
         audioDelegate.store = store
     }
@@ -61,7 +61,11 @@ struct TandemNativeApp: App {
 
     private static func makeStore() -> LibraryStore {
         #if DEBUG
-        if CommandLine.arguments.contains("-demo") { return .preview(DemoLibrary.items(), status: DemoLibrary.status) }
+        if CommandLine.arguments.contains("-demo") {
+            var status = DemoLibrary.status
+            if CommandLine.arguments.contains("-phase") { status.link = .offline }
+            return .preview(DemoLibrary.items(), status: status, audio: DemoPlayback.load)
+        }
         if CommandLine.arguments.contains("-empty") { return .preview([], status: SyncStatus()) }
         #endif
         let info = Bundle.main.infoDictionary ?? [:]

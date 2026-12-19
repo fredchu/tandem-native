@@ -26,19 +26,9 @@ struct HomeView: View {
             .tapeList()
             .tapeBackground()
             .refreshable { await store.refresh() }
-            .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup() } }
+            .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup(title: "最近沒有新東西", words: "到「文章」或「書」挑一篇來讀。") } }
             .tapeTitle("並讀")
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !store.status.line(store.items).isEmpty {
-                    HStack {
-                        if store.status.link == .offline { StateMark(kind: .noNetwork).accessibilityHidden(true) }
-                        Text(store.status.line(store.items)).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.footnote).foregroundStyle(palette.tapeInk)
-                    .padding(.horizontal).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading).background(palette.tape)
-                }
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { StatusLine() }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
             .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: reading + arrivals) } }
@@ -56,23 +46,6 @@ struct HomeView: View {
                         .tapeRow()
                 }
             } header: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white).tapeHeader() }
-        }
-    }
-}
-
-extension SyncStatus {
-    // 標題底下那一行。平常不說話，只有還沒搬完或沒網路才出現
-    func line(_ items: [LibraryItem]) -> String {
-        if case .texts = phase {
-            let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
-            if done * 10 < auto.count * 9 { return "正在把書櫃搬進手機 \(done)／\(auto.count)" }
-        }
-        let when = lastSuccess.map { $0.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) }
-        return switch link {
-        case .offline: when.map { "沒網路，顯示 \($0) 的書櫃" } ?? "沒網路"
-        case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale"
-        case .serverError: when.map { "伺服器有問題，顯示 \($0) 的書櫃" } ?? "伺服器有問題，等一下再試"
-        default: ""
         }
     }
 }
@@ -150,7 +123,7 @@ struct BookGrid: View {
         .background(palette.tape)
         .keepsPosition(anchorKey, visible, proxy, top: insets.top + 4, sections: group.sections.map { $0.items.map(\.id) })
         }
-        .overlay { if group.count == 0 { EmptyGroup() } }
+        .overlay { if group.count == 0 { EmptyGroup().padding(insets) } }
     }
 }
 
@@ -213,11 +186,13 @@ struct SearchView: View {
             .tapeList()
             .tapeBackground()
             .overlay {
-                if query.allSatisfy(\.isWhitespace) {
+                if store.items.isEmpty { EmptyGroup() }
+                else if query.allSatisfy(\.isWhitespace) {
                     ContentUnavailableView("找書名、作者、來源", systemImage: "magnifyingglass", description: Text("可以打好幾個詞，用空格分開。沒網路也能找。"))
                 } else if hits.isEmpty { ContentUnavailableView("找不到符合的項目", systemImage: "magnifyingglass", description: Text("試試少打幾個字，或換個關鍵字。")) }
             }
             .tapeTitle("搜尋")
+            .safeAreaInset(edge: .top, spacing: 0) { StatusLine() }
             .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: hits) } }
         }
@@ -284,6 +259,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
     @State private var usage = StorageUsage()
+    @State private var free: Int64?
 
     private func policy<T>(_ key: WritableKeyPath<StoragePolicy, T>) -> Binding<T> {
         Binding { store.policy[keyPath: key] } set: { var p = store.policy; p[keyPath: key] = $0; store.setPolicy(p) }
@@ -310,13 +286,14 @@ struct SettingsView: View {
                     LabeledContent("文字占", value: usage.text.formatted(.byteCount(style: .file)))
                     LabeledContent("圖片占", value: usage.images.formatted(.byteCount(style: .file)))
                     if usage.audio > 0 { LabeledContent("聲音占", value: usage.audio.formatted(.byteCount(style: .file))) }
+                    if let free { LabeledContent("手機還剩", value: free.formatted(.byteCount(style: .file))) }
                     LabeledContent("上次更新", value: store.status.lastSuccess?.formatted(.relative(presentation: .named)) ?? "還沒更新過")
                     LabeledContent("還沒送出的進度", value: "\(store.status.pendingWrites) 筆")
                     if store.status.deadWrites > 0 { LabeledContent("送不出去的", value: "\(store.status.deadWrites) 筆") }
                 }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }
             }
-            .task(id: store.items) { usage = await store.storageUsage() }
+            .task(id: store.items) { usage = await store.storageUsage(); free = await Space.free() }
             .navigationTitle("設定")
             .toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }

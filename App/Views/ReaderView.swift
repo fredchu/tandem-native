@@ -33,6 +33,7 @@ private struct ReaderPage: View {
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @State private var settling = Date.distantPast
+    @State private var passage: Double? // 剛點的那一句，從第幾秒開始
     @State private var panel: ReaderPanel.Tab?
     @State private var draft: MarkDraft?
     @State private var image: ZoomedImage?
@@ -84,7 +85,6 @@ private struct ReaderPage: View {
     private var note: String {
         var out: [String] = []
         if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在手機裡") }
-        if !playback.enabled, item?.audioDuration != nil { out.append("聲音下一版加入") }
         return out.joined(separator: " · ")
     }
 
@@ -99,9 +99,29 @@ private struct ReaderPage: View {
                 }
                 if session?.isReady != true { ProgressView().tint(palette.ink3) }
             }
+            .overlay(alignment: .bottom) { speaking.padding(.bottom, 12) }
         }
         .padding(.horizontal, 8)
         .ignoresSafeArea(edges: showsBars ? [] : .bottom)
+    }
+
+    // 點了有聲音的句子，或自己捲離正在唸的地方。一次只放一顆
+    @ViewBuilder private var speaking: some View {
+        Group {
+            if let passage {
+                Button("從這段開始唸", systemImage: "play.fill") {
+                    self.passage = nil
+                    if let item { playback.play(item, at: passage) }
+                }
+                .task(id: passage) { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.passage = nil } }
+                .accessibilityIdentifier("reader.fromHere")
+            } else if session?.isAway == true {
+                Button("回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
+                    .accessibilityIdentifier("reader.back")
+            }
+        }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+        .buttonStyle(.glassProminent).tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
     }
 
     private var style: ReaderStyle {
@@ -110,6 +130,9 @@ private struct ReaderPage: View {
         s.typography = settings.typography
         s.fontSize = settings.fontSize
         s.lineHeight = settings.lineHeight
+        #if DEBUG
+        if CommandLine.arguments.contains("-bigText") { s.fontSize = 44 } // 示範的文章很短，字放大才捲得動
+        #endif
         return s
     }
 
@@ -129,11 +152,12 @@ private struct ReaderPage: View {
                 if CommandLine.arguments.contains("-readerImage"), let url = ZoomedImage.sample() { image = ZoomedImage(url: url); return }
                 #endif
                 switch tap {
-                case .blank: setBars(!bars)
+                case .blank: passage = nil; setBars(!bars)
                 case let .image(url): image = ZoomedImage(url: url)
                 case let .link(url): openURL(url)
                 }
             }
+            s.onPassage = { passage = $0 }
             s.onScroll = { way in
                 switch way {
                 case .bottom: ended = true; setBars(true)
@@ -175,7 +199,7 @@ private struct ReaderPage: View {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
                 Button("顯示", systemImage: "textformat.size") { panel = .display }
             }
-            if playback.enabled, let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
+            if let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
                 sound(item)
             } else {
                 pages(session)
@@ -205,7 +229,8 @@ private struct ReaderPage: View {
             openPlayer(.reader)
         } label: {
             HStack(spacing: 6) {
-                Reel(fill: mine ? playback.fraction : item.progress ?? 0, size: 24)
+                if mine, playback.problem != nil { StateMark(kind: .error).accessibilityHidden(true) }
+                else { Reel(fill: mine ? playback.fraction : item.progress ?? 0, size: 24) }
                 Text(Playback.clock(mine ? playback.elapsed : item.audioDuration ?? 0)).font(.numeral(16)).foregroundStyle(.white)
             }.padding(.horizontal, 4)
         }
@@ -297,6 +322,7 @@ private struct ReaderProblem: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var promised = false
+    @State private var full = false
 
     var body: some View {
         ContentUnavailableView {
@@ -307,7 +333,7 @@ private struct ReaderProblem: View {
         } actions: {
             switch error {
             case .notOnDevice:
-                if !promised { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
+                if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
                 Button("再試一次", action: retry).buttonStyle(.glass)
             case .missing:
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
@@ -316,6 +342,7 @@ private struct ReaderProblem: View {
                 Button("回書櫃") { dismiss() }.buttonStyle(.glass)
             }
         }
+        .task { full = (await Space.free() ?? .max) < Space.gone }
     }
 
     private var title: String {
@@ -327,7 +354,13 @@ private struct ReaderProblem: View {
     }
     private var detail: String {
         switch error {
-        case .notOnDevice: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
+        case .notOnDevice:
+            if full { "手機沒有空間了，存不進來。騰出一些空間再試一次。" }
+            else { switch store.status.link {
+            case .unauthorized: "伺服器不認得這支手機，請確認 Tailscale 有打開。"
+            case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
+            default: "現在抓不到內容。可以先記下來，抓得到時自動存好。"
+            } }
         case .missing: "可能是原始檔被移走了。"
         case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
         }

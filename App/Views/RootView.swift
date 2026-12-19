@@ -33,6 +33,7 @@ struct RootView: View {
         #if DEBUG
         .onAppear { if CommandLine.arguments.contains("-nowPlaying") { opened = .mini } }
         #endif
+        .modifier(AsksSoundConflict(where: opened == nil))
         .fullScreenCover(item: $opened) { from in
             NowPlaying()
                 .presentationBackground(palette.tape) // 不然放大途中旁邊會露出黑底

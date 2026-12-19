@@ -336,6 +336,7 @@ extension LibraryStore {
     let place = (known.local ?? known.entry.progress)?.ch ?? 0
     update(id) { $0.opened = .now }
     var fresh = false
+    var trouble: Trouble?
     var book = await load(id, root: env.root)
     if book == nil {
       // 檔案不在或壞了：有網路就立刻抓這一項，不排隊。
@@ -347,7 +348,8 @@ extension LibraryStore {
         }
       }
       guard records[id]?.visible == true else { throw .notOnDevice }
-      judgeSingle(await attempt { await self.cache(id, first: place) })
+      trouble = await attempt { await self.cache(id, first: place) }
+      judgeSingle(trouble)
       book = await load(id, root: env.root)
       fresh = true
     }
@@ -357,12 +359,12 @@ extension LibraryStore {
       if content.rest?.contains(n) == true {
         let trouble = await attempt { await self.chapter(id, n, urgent: true) }
         judgeSingle(trouble)
-        if trouble != nil { throw trouble == .content ? .unreadable : .notOnDevice }
+        if let trouble { throw trouble == .content ? .unreadable : notSaved(trouble, env.root) }
         book = await load(id, root: env.root)
       }
     }
     guard records[id] != nil, let book else {
-      throw records[id]?.text == .failed ? .unreadable : .notOnDevice
+      throw records[id]?.text == .failed ? .unreadable : notSaved(trouble, env.root)
     }
     askIfNewer(id)
     guard let row = records[id] else { throw .missing }
@@ -383,9 +385,15 @@ extension LibraryStore {
     return session
   }
 
+  // 存不進手機時再看剩多少空間：真的快沒了才說滿了，別的原因騰空間也沒用。
+  func notSaved(_ trouble: Trouble?, _ root: URL) -> ReaderError {
+    let free = try? root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    return trouble == .storage && (free ?? .max) < 50_000_000 ? .noSpace : .notOnDevice
+  }
   func load(_ id: String, root: URL) async -> ReaderSession.Book? {
     guard let content = records[id]?.bundle else { return nil }
-    return await Task.detached {
+    await pause?("load")
+    let book: ReaderSession.Book? = await Task.detached {
       guard content.valid(root: root), let file = content.url("/api/item/" + id, root: root),
         let data = try? Data(contentsOf: file),
         let detail = try? JSONDecoder().decode(Detail.self, from: data)
@@ -395,6 +403,8 @@ extension LibraryStore {
       return .init(
         detail: detail, itemData: data, marksData: marks ?? Data("[]".utf8), content: content)
     }.value
+    // 讀的時候剛好換版或重新核對：舊檔可能已經刪了，改讀現在這一份。
+    return records[id]?.bundle == content ? book : await load(id, root: root)
   }
 
   // 另一台比較新就先問，不自動跳。

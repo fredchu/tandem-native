@@ -73,20 +73,41 @@ nonisolated final class ReaderTests: XCTestCase {
 
     @MainActor func testContentsJumpAndReopen() async throws {
         try await launch()
+        open("雙語晨讀")
+        XCTAssertTrue(status.label.contains("第 1／2 章"), status.label)
+        app.buttons["目錄"].tap()
+        XCTAssertTrue(app.buttons["chapter.1"].waitForExistence(timeout: 3))
+        shot("readerContents")
+        app.buttons["chapter.1"].tap()
+        XCTAssertTrue(status.waitLabel("第 2／2 章"), status.label)
+        app.buttons["上一章"].tap()
+        XCTAssertTrue(status.waitLabel("第 1／2 章"), status.label)
+        app.buttons["下一章"].tap()
+        XCTAssertTrue(status.waitLabel("第 2／2 章"), status.label)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("雙語晨讀").waitForExistence(timeout: 3))
+        row("雙語晨讀").tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitLabel("第 2／2 章"), "重開要回到原處：\(status.label)")
+    }
+
+    // 有聲音的書底部是播放鍵，章節從目錄走；跳章與重開一樣要對
+    @MainActor func testSoundBookContentsAndReopen() async throws {
+        try await launch()
         open("港邊的一日")
-        XCTAssertTrue(status.label.contains("第 1／4 章"), status.label)
+        XCTAssertTrue(app.buttons["reader.play"].exists)
         app.buttons["目錄"].tap()
         XCTAssertTrue(app.buttons["chapter.2"].waitForExistence(timeout: 3))
-        shot("readerContents")
         app.buttons["chapter.2"].tap()
-        XCTAssertTrue(status.waitLabel("第 3／4 章"), status.label)
-        app.buttons["下一章"].tap()
-        XCTAssertTrue(status.waitLabel("第 4／4 章"), status.label)
+        sleep(2)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(row("港邊的一日").waitForExistence(timeout: 3))
         row("港邊的一日").tap()
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertTrue(status.waitLabel("第 4／4 章"), "重開要回到原處：\(status.label)")
+        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 5))
+        sleep(2)
+        app.buttons["目錄"].tap()
+        XCTAssertTrue(app.buttons["chapter.2"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["chapter.2"].label.contains("目前在這章"), app.buttons["chapter.2"].label)
     }
 
     // 只驗放大畫面。內文點圖傳出本機檔由資料層的測試負責
