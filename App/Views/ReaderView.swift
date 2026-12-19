@@ -6,17 +6,20 @@ struct ReaderView: View {
     let id: String
     let next: (String) -> String?
     @State private var current: String?
+    @State private var sideways = false
 
     var body: some View {
         let here = current ?? id
         // 「下一篇」在原地換，返回仍是回到清單
-        ReaderPage(id: here, next: next(here)) { current = $0 }.id(here)
+        ReaderPage(id: here, next: next(here), sideways: $sideways) { current = $0 }.id(here)
+            .background(KeepsSwipeBack(sideways: sideways)) // 放這裡，換下一篇時才不會新舊兩份互相蓋掉
     }
 }
 
 private struct ReaderPage: View {
     let id: String
     let next: String?
+    @Binding var sideways: Bool
     let open: (String) -> Void
     @Environment(LibraryStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -38,6 +41,8 @@ private struct ReaderPage: View {
     @State private var panel: ReaderPanel.Tab?
     @State private var draft: MarkDraft?
     @State private var image: ZoomedImage?
+    @State private var flow = FlowWatch()
+    @State private var turned: Task<Void, Never>?
 
     private var item: LibraryItem? {
         let now = store.currentID(for: id)
@@ -45,6 +50,12 @@ private struct ReaderPage: View {
     }
     private var problem: ReaderError? { failure ?? session?.failure }
     private var showsBars: Bool { bars || voiceOver || problem != nil }
+    // 內文左右滑是翻頁或捲動。書本自己可能是直排，所以聽內文的；內文還沒說之前先照設定
+    private var turnsSideways: Bool {
+        guard problem == nil else { return false }
+        if let now = flow.now { return now != "y" }
+        return settings.typography.layout == "pages" || settings.typography.vertical == "on"
+    }
     private var atEnd: Bool { session?.isReady == true && (ended && session?.chapter == (session?.chapters.count ?? 0) - 1 || (session?.overall ?? 0) >= 0.995) }
 
     var body: some View {
@@ -54,7 +65,6 @@ private struct ReaderPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.tape.ignoresSafeArea())
-        .background(KeepsSwipeBack())
         .navigationTitle(CatNo.text(item?.no))
         .navigationSubtitle(note)
         .toolbarTitleDisplayMode(.inline)
@@ -62,6 +72,8 @@ private struct ReaderPage: View {
         .toolbarVisibility(.hidden, for: .tabBar)
         .toolbarVisibility(showsBars ? .visible : .hidden, for: .navigationBar, .bottomBar)
         .task(id: attempt) { await start() }
+        .task(id: session?.isReady) { if let session, session.isReady { flow.watch(session.webView) } }
+        .onChange(of: turnsSideways, initial: true) { sideways = $1 }
         .onAppear { playback.reading = item?.id }
         .onDisappear {
             if let now = playback.reading, store.currentID(for: now) == store.currentID(for: id) { playback.reading = nil }
@@ -164,17 +176,27 @@ private struct ReaderPage: View {
             }
             s.onPassage = { passage = $0 }
             s.onScroll = { way in
-                switch way {
-                case .bottom: ended = true; setBars(true)
-                case .top: ended = false; setBars(true)
-                // 收放列會改變內文卡高度，剛動完的那一下不算。到底之後再往下推也不收
-                case .up where settling.timeIntervalSinceNow < 0: ended = false; setBars(true)
-                case .down where settling.timeIntervalSinceNow < 0 && !ended && bars: Task { await tuck(s) }
-                default: break
+                turned?.cancel()
+                guard sideways else { return scrolled(way, s) }
+                // 左右翻頁時，收放列會讓內文重排，擺回它記得的位置。內文停下 0.15 秒後才記，太早收放會退回前一頁
+                turned = Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if !Task.isCancelled { scrolled(way, s) }
                 }
             }
             session = s
         } catch { failure = error }
+    }
+
+    private func scrolled(_ way: ReaderScroll, _ s: ReaderSession) {
+        switch way {
+        case .bottom: ended = true; setBars(true)
+        case .top: ended = false; setBars(true)
+        // 收放列會改變內文卡高度，剛動完的那一下不算。到底之後再往下推也不收
+        case .up where settling.timeIntervalSinceNow < 0: ended = false; setBars(true)
+        case .down where settling.timeIntervalSinceNow < 0 && !ended && bars: Task { await tuck(s) }
+        default: break
+        }
     }
 
     // 收起兩條列，內文卡會變高。快到底時收起來，剩下的一次全露出來，就不會再有「到底」的通知，
@@ -289,24 +311,46 @@ private struct ReaderStatus: View {
     }
 }
 
-// 導覽列收起來時，系統會連邊緣右滑返回一起關掉；這裡讓它留著
+// 內文現在怎麼排：y 上下捲，page 翻頁，vrl 直排
+@Observable private final class FlowWatch: NSObject, WKScriptMessageHandler {
+    var now: String?
+    func watch(_ view: WKWebView) {
+        let controller = view.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "flow", contentWorld: .defaultClient)
+        controller.add(self, contentWorld: .defaultClient, name: "flow")
+        let js = "(()=>{const tell=()=>webkit.messageHandlers.flow.postMessage(document.body.dataset.flow);new MutationObserver(tell).observe(document.body,{attributeFilter:['data-flow']});tell()})()"
+        view.evaluateJavaScript(js, in: nil, in: .defaultClient)
+    }
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) { now = message.body as? String }
+}
+
+// 導覽列收起來時，系統會連邊緣右滑返回一起關掉；這裡讓它留著。
+// iOS 26 起從內文任何地方右滑都會返回，跟左右翻頁搶，所以左右翻頁時關掉那一個，只留邊緣的
 private struct KeepsSwipeBack: UIViewControllerRepresentable {
+    let sideways: Bool
     func makeUIViewController(context: Context) -> Holder { Holder() }
-    func updateUIViewController(_: Holder, context: Context) {}
+    func updateUIViewController(_ holder: Holder, context: Context) { holder.sideways = sideways }
 
     final class Holder: UIViewController, UIGestureRecognizerDelegate {
+        var sideways = false { didSet { apply() } }
         private weak var gesture: UIGestureRecognizer?
         private weak var original: UIGestureRecognizerDelegate?
+        private weak var anywhere: UIGestureRecognizer?
+        private func apply() { anywhere?.isEnabled = !sideways }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             guard gesture == nil, let g = navigationController?.interactivePopGestureRecognizer else { return }
             gesture = g; original = g.delegate
             g.delegate = self
+            anywhere = navigationController?.interactiveContentPopGestureRecognizer
+            apply()
         }
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             gesture?.delegate = original
             gesture = nil
+            anywhere?.isEnabled = true
+            anywhere = nil
         }
         func gestureRecognizerShouldBegin(_: UIGestureRecognizer) -> Bool {
             (navigationController?.viewControllers.count ?? 0) > 1 && navigationController?.transitionCoordinator == nil
