@@ -1,7 +1,7 @@
 name: TandemNative
 options:
   developmentLanguage: zh-Hant
-  deploymentTarget: { iOS: "26.0" }
+  deploymentTarget: { iOS: "26.1" }
 packages:
   TandemKit: { path: Packages/TandemKit }
 configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig }

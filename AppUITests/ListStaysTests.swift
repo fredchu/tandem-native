@@ -102,6 +102,24 @@ nonisolated final class ListStaysTests: XCTestCase {
         }
     }
 
+    // 「書」只有一個字，轉橫曾經整個卡死
+    @MainActor func testBooksLandscape() throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        launch(server)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.tabBars.buttons["書"].tap()
+        XCTAssertTrue(app.navigationBars["書"].waitForExistence(timeout: 3))
+        for side in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            XCUIDevice.shared.orientation = side
+            sleep(2)
+            let f = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(f.width, f.height, "畫面沒有轉過去")
+            shot("booksLandscape")
+            XCTAssertGreaterThan(app.navigationBars.staticTexts["書"].frame.minX, 60) // 讓開瀏海
+            XCTAssertTrue(app.tabBars.buttons["文章"].isHittable)
+        }
+    }
+
     // 不管分組剛好裝到哪裡，「整理」都整顆看得到
     @MainActor func testArrangeAlwaysVisible() throws {
         let server = try FakeLibrary(); defer { server.stop() }

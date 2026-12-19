@@ -91,7 +91,9 @@ private struct TapeTitle: ViewModifier {
             .toolbar {
                 if safe > 0 {
                     ToolbarItem(placement: .topBarLeading) {
-                        Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize().accessibilityAddTraits(.isHeader)
+                        Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize()
+                            .frame(minWidth: 44, alignment: .leading) // 不到 44 點時系統會置中，跟下面量位置的互相牽動，永遠排不完
+                            .accessibilityAddTraits(.isHeader)
                             .padding(.leading, max(0, safe + 16 - edge))
                             .onGeometryChange(for: Double.self) { $0.frame(in: .global).minX } action: { edge = $0 }
                     }

@@ -5,14 +5,10 @@ import TandemKit
 // MARK: 迷你播放器
 
 extension View {
-    // 沒在播的時候整條不出現。26.0 沒有開關，只能一直留著，跟系統的音樂 App 一樣
+    // 沒在播的時候整條不出現
     @ViewBuilder func miniPlayer(_ playback: Playback, in space: Namespace.ID) -> some View {
         if !playback.enabled { self }
-        else if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: playback.itemID != nil && playback.reading == nil) { MiniPlayer(space: space) }
-        } else {
-            tabViewBottomAccessory { MiniPlayer(space: space) }
-        }
+        else { tabViewBottomAccessory(isEnabled: playback.itemID != nil && playback.reading == nil) { MiniPlayer(space: space) } }
     }
 
     // 「減少動態效果」時改成淡入
