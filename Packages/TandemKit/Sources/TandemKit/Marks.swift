@@ -27,5 +27,20 @@ public struct ReaderMark: Identifiable, Codable, Hashable, Sendable {
   public var updated: Int64
   public var unresolved: Bool { ch < 0 || start < 0 || end <= start }
 }
+extension ReaderMark {
+  // 沒有位置的當作找不到位置；位置看不懂的整條算解不開。
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    item = try c.decode(String.self, forKey: .item)
+    ch = try c.given(.ch) ?? -1
+    start = try c.given(.start) ?? -1
+    end = try c.given(.end) ?? -1
+    quote = c.maybe(String.self, .quote) ?? ""
+    note = c.maybe(String.self, .note)
+    color = c.maybe(String.self, .color) ?? "line"
+    updated = c.whole(.updated) ?? 0
+  }
+}
 
 public enum SelectionAction: Sendable { case highlight, note }

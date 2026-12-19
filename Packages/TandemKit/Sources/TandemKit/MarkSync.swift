@@ -130,7 +130,7 @@ extension LibraryStore {
     annotations.conversions[id] = convert
     if annotations.lists[id] == nil {
       let saved: [ReaderMark]? = try? disk?.read("marks/" + id)
-      annotations.lists[id] = saved ?? (try? JSONDecoder().decode([ReaderMark].self, from: book.marksData)) ?? []
+      annotations.lists[id] = saved ?? (try? JSONDecoder().decode(Rows<ReaderMark>.self, from: book.marksData))?.good ?? []
     }
     Task { await refreshMarks(id, convert) }
     Task { await fetchSetting(id) }
@@ -141,13 +141,16 @@ extension LibraryStore {
     do {
       let data = try await fetch("/api/marks/" + id + "?s2t=" + (convert ? "1" : "0"))
       guard revision == annotations.revisions[id], annotations.conversions[id] ?? convert == convert else { return }
-      var list = try JSONDecoder().decode([ReaderMark].self, from: data)
+      let rows = try JSONDecoder().decode(Rows<ReaderMark>.self, from: data)
+      var list = rows.good
       guard list.allSatisfy({ $0.item == id }), Set(list.map(\.id)).count == list.count else { return }
       // 送不出去的資料也保留在手機。以目前本機結果為準，避免舊的刪除或編輯復活。
       let queue = annotations.queue
       let protected = Set((queue.pending + queue.failed).filter { $0.mark.item == id }.map { $0.mark.id })
       list.removeAll { protected.contains($0.id) }
-      list += marks(for: id).filter { protected.contains($0.id) }
+      // 看不懂的那幾條，手機裡有的就留著。連代號都沒有時分不出是哪條，這次一條都不拿掉。
+      let known = Set(list.map(\.id)), puzzling = Set(rows.bad.compactMap { $0 }), all = rows.bad.contains(nil)
+      list += marks(for: id).filter { protected.contains($0.id) || !known.contains($0.id) && (all || puzzling.contains($0.id)) }
       try saveMarks(queue, id, list)
     } catch { judgeSingle(Trouble(error)) }
   }

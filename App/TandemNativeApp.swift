@@ -13,6 +13,7 @@ struct TandemNativeApp: App {
 
     init() {
         let store = Self.makeStore()
+        store.openEarly() // 在背景先讀書櫃，跟系統搭第一個畫面同時進行
         _store = State(initialValue: store)
         let playback = Playback(store.playback)
         _playback = State(initialValue: playback)
@@ -64,6 +65,7 @@ struct TandemNativeApp: App {
         if CommandLine.arguments.contains("-demo") {
             var status = DemoLibrary.status
             if CommandLine.arguments.contains("-phase") { status.link = .offline }
+            if CommandLine.arguments.contains("-unreadable") { status.unreadableItems = 3 }
             return .preview(DemoLibrary.items(), status: status, audio: DemoPlayback.load)
         }
         if CommandLine.arguments.contains("-empty") { return .preview([], status: SyncStatus()) }
