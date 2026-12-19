@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 
 @testable import TandemKit
@@ -325,5 +326,139 @@ import Testing
     let s = r.store()
     await server.set(down: ["/api/"])
     #expect(await s.backgroundUpdate() == false)
+  }
+
+  // 打開書時一律問另一台的進度。先讀過、存好，再讓連線狀況變成離線。
+  func savedThenCut() async -> LibraryStore {
+    let s = r.store()
+    s.env?.allowsWrites = true
+    await sync(s)
+    s.update("a") { $0.local = Position(ch: 0, off: 5, frac: 0.1, all: 0.1, at: 100) }
+    await server.set(down: ["/api/"])
+    await s.refresh()
+    #expect(s.status.link == .offline)
+    _ = await server.take()
+    return s
+  }
+  @Test func openingAsksEvenAfterOneCut() async throws {
+    let s = await savedThenCut()
+    await server.set(
+      down: [], progress: ["/api/progress/a": #"{"ch":0,"frac":0.8,"all":0.8,"at":200}"#])
+    let session = try await s.openReader("a")
+    await r.wait { session.conflict != nil }
+    #expect(session.conflict?.overall == 0.8)
+    #expect(s.records["a"]?.local?.all == 0.1)
+    await session.close()
+  }
+  @Test func openingDoesNotWaitForTheAnswer() async throws {
+    let s = await savedThenCut()
+    await server.set(
+      down: [], progress: ["/api/progress/a": #"{"ch":0,"frac":0.8,"all":0.8,"at":200}"#])
+    await server.hold("/api/progress/a")
+    let session = try await s.openReader("a")  // 伺服器還沒回話就要拿得到
+    await r.wait { await server.isHolding }
+    #expect(await server.isHolding)
+    #expect(session.conflict == nil && session.failure == nil && session.overall == 0.1)
+    await server.release()
+    await r.wait { session.conflict != nil }
+    #expect(session.conflict?.overall == 0.8)
+    await session.close()
+  }
+  @Test func openingOfflineStaysQuiet() async throws {
+    let s = await savedThenCut()
+    let before = s.records["a"]
+    let session = try await s.openReader("a")
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await server.take().filter { $0.contains("/progress/") } == ["/api/progress/a"])
+    #expect(session.failure == nil && session.conflict == nil && s.status.link == .offline)
+    #expect(s.records["a"]?.local == before?.local && s.records["a"]?.sendRetry == nil)
+    await session.close()
+  }
+  // 使用者自己點的一定要真的試。書沒存過，先前斷過線。
+  func unsavedThenCut() async -> LibraryStore {
+    let s = await book(2, at: 0)
+    await server.set(down: ["/api/"])
+    await s.refresh()
+    #expect(s.status.link == .offline)
+    _ = await server.take()
+    return s
+  }
+  @Test func openingUnsavedReallyTriesAfterOneCut() async throws {
+    let s = await unsavedThenCut()
+    await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
+    #expect(await server.take().contains { $0.contains("/item/a") })
+    await server.set(down: [])  // 網路好了，按「再試一次」
+    let session = try await s.openReader("a")
+    #expect(session.chapters.count == 2)
+    await session.close()
+  }
+  @Test func pinningReallyTriesAfterOneCut() async {
+    let s = await unsavedThenCut()
+    await server.set(down: [])
+    s.setPinned("a", true)
+    await r.wait { s.items[0].text == .complete && s.items[0].images == .complete }
+    #expect(s.items[0].text == .complete && s.items[0].images == .complete)
+  }
+  @Test func noNetworkAnswersAtOnceWithoutAsking() async {
+    let s = await unsavedThenCut()
+    await server.set(down: [])
+    await server.hold("/api/")
+    s.noNetwork = true
+    let start = ContinuousClock.now
+    await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
+    let took = ContinuousClock.now - start
+    print("耗時 系統說沒網路，說明出現：\(took)")
+    s.setPinned("a", true)
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(took < .milliseconds(500))
+    #expect(await server.take().isEmpty)
+    await server.release()
+  }
+  // 伺服器一直不回話：時間到就說明，晚到的內容照樣收下。
+  @Test func slowServerGivesUpWaiting() async throws {
+    let s = await unsavedThenCut()
+    await server.set(down: [])
+    await server.hold("/api/doc/a/0")
+    s.patience = .milliseconds(200)
+    let opening = Task { try await s.openReader("a") }
+    let released = Task {
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { await server.release() }
+    }
+    let start = ContinuousClock.now
+    await #expect(throws: ReaderError.notOnDevice) { _ = try await opening.value }
+    #expect(ContinuousClock.now - start < .seconds(1))
+    released.cancel()
+    await server.release()
+    await r.wait { s.records["a"]?.bundle != nil }
+    let session = try await s.openReader("a")
+    #expect(session.chapters.count == 2)
+    await session.close()
+  }
+  // 存過一部分的書，要看的那一章還沒到，也一樣有上限。
+  @Test func slowMissingChapterGivesUpWaiting() async throws {
+    let s = await book(3, at: 0)
+    await server.set(status: ["/doc/a/2": 500])
+    let first = try await s.openReader("a")
+    await r.wait { s.records["a"]?.bundle?.rest == [2] }
+    await first.close()
+    s.update("a") { $0.local = Position(ch: 2, off: 0, frac: 0, all: 0.7, at: 300) }
+    await server.set(status: [:])
+    await server.hold("/api/doc/a/2")
+    s.patience = .milliseconds(200)
+    let released = Task {
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { await server.release() }
+    }
+    await #expect(throws: ReaderError.notOnDevice) { _ = try await s.openReader("a") }
+    released.cancel()
+    await server.release()
+  }
+  @Test func picturesUseWifiOrWiredOnly() {
+    func allowed(_ types: NWInterface.InterfaceType...) -> Bool {
+      LibraryStore.allowsPictures { types.contains($0) }
+    }
+    #expect(allowed(.wifi) && allowed(.wiredEthernet))
+    #expect(!allowed(.cellular) && !allowed(.other) && !allowed())
   }
 }

@@ -246,6 +246,27 @@
       await session.close()
     }
 
+    // 同一個字級，直向與橫向畫出來要一樣大。量畫出來的字寬，不只看設定值。
+    @Test func landscapeKeepsTheFontSize() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      var widths = [Double]()
+      for size in [CGSize(width: 390, height: 700), CGSize(width: 874, height: 402)] {
+        window.frame = CGRect(origin: .zero, size: size)
+        session.webView.frame = window.bounds
+        try await Task.sleep(for: .milliseconds(600))
+        let width = await js(
+          session,
+          "const t=document.querySelector('#p0').firstChild,r=document.createRange();r.setStart(t,6);r.setEnd(t,10);return r.getBoundingClientRect().width/4"
+        )
+        widths.append((width as? NSNumber)?.doubleValue ?? 0)
+      }
+      print("示範書庫 直向與橫向字寬 \(widths)")
+      #expect(widths.allSatisfy { abs($0 - 17) < 0.5 }, "\(widths)")
+      await session.close()
+    }
+
     // 書只存了一部分：沒存的章不留白頁，說清楚，有網路再試就到。
     func halfBook() async throws -> (LibraryStore, ReaderSession) {
       await server.set(books: ["a": 6])

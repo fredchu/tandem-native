@@ -32,6 +32,8 @@ public final class LibraryStore {
   @ObservationIgnored private let imageGate = Gate()
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
+  @ObservationIgnored var noNetwork = false  // 系統說完全沒有網路，例如飛航模式
+  @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var beforePublish: (() -> Void)?  // 測試用：資料庫寫完、畫面更新前
   public init(environment: TandemEnvironment) {
@@ -56,13 +58,18 @@ public final class LibraryStore {
       path.pathUpdateHandler = { [weak self] path in
         Task { @MainActor in
           guard let self else { return }
-          self.wifi = path.usesInterfaceType(.wifi)
+          self.wifi = Self.allowsPictures { path.usesInterfaceType($0) }
+          self.noNetwork = path.status == .unsatisfied
           if path.status == .satisfied { await self.refresh() }
         }
       }
       path.start(queue: DispatchQueue(label: "Tandem.Network"))
     }
     Task { await refresh() }
+  }
+  // 圖只在 Wi-Fi 或有線網路抓，行動網路不抓。
+  static func allowsPictures(_ uses: (NWInterface.InterfaceType) -> Bool) -> Bool {
+    uses(.wifi) || uses(.wiredEthernet)
   }
   public func refresh() async {
     guard !refreshing, env != nil else { return }
@@ -171,6 +178,19 @@ public final class LibraryStore {
     case .offline, .timeout: status.link = .offline
     case .server: status.link = .serverError
     case nil, .cancelled, .content: break
+    }
+  }
+  // 使用者自己點的：先前斷過線也真的試，最多等 patience。只有系統說完全沒網路才不試。
+  // 時間到只是不再等，抓的動作繼續，晚到的內容照樣存下。
+  func attempt(_ work: @escaping @MainActor () async -> Trouble?) async -> Trouble? {
+    if noNetwork { return .offline }
+    return await withCheckedContinuation { (done: CheckedContinuation<Trouble?, Never>) in
+      var waiting = true
+      func finish(_ trouble: Trouble?) {
+        if waiting { waiting = false; done.resume(returning: trouble) }
+      }
+      Task { finish(await work()) }
+      Task { try? await Task.sleep(for: patience); finish(.timeout) }
     }
   }
   // 使用者點的那一篇沒抓到：只有確定的原因才改連線狀況。
@@ -358,7 +378,7 @@ public final class LibraryStore {
   public func setPinned(_ id: String, _ on: Bool) {
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
     update(id) { $0.pinned = on }
-    if on && status.link == .online
+    if on && !noNetwork
       && (records[id]?.images != .complete || records[id]?.text != .complete)
     {
       Task {

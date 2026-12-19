@@ -1,4 +1,4 @@
-:root { --fs:17px; --lh:1.85; --pad:22px; --measure:36em; }
+:root { --fs:17px; --lh:1.85; --pad:22px; --measure:36em; -webkit-text-size-adjust:100%; }
 body { margin:0; background:var(--card); font-family:var(--sans) }
 .card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0 }
 .bk img.broken { display:block; min-height:44px; background:var(--rule) }

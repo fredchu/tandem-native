@@ -144,7 +144,7 @@ public final class ReaderSession {
   // 把還沒存的一章抓進手機。網頁要那一章時也走這裡，網頁自己不連網。
   private func bring(_ n: Int) async -> Trouble? {
     guard let store else { return .cancelled }
-    let trouble = await store.chapter(item.id, n, urgent: true)
+    let trouble = await store.attempt { [item] in await store.chapter(item.id, n, urgent: true) }
     store.judgeSingle(trouble)
     return trouble
   }
@@ -312,8 +312,8 @@ extension LibraryStore {
           $0.images = .none
         }
       }
-      guard status.link != .offline, records[id]?.visible == true else { throw .notOnDevice }
-      judgeSingle(await cache(id, first: place))
+      guard records[id]?.visible == true else { throw .notOnDevice }
+      judgeSingle(await attempt { await self.cache(id, first: place) })
       book = await load(id, root: env.root)
       fresh = true
     }
@@ -321,7 +321,7 @@ extension LibraryStore {
     if let content = records[id]?.bundle, let found = book, content.rest != nil {
       let n = min(max(0, place), found.detail.chapters.count - 1)
       if content.rest?.contains(n) == true {
-        let trouble = await chapter(id, n, urgent: true)
+        let trouble = await attempt { await self.chapter(id, n, urgent: true) }
         judgeSingle(trouble)
         if trouble != nil { throw trouble == .content ? .unreadable : .notOnDevice }
         book = await load(id, root: env.root)
@@ -379,9 +379,9 @@ extension LibraryStore {
     }
   }
 
-  // 打開時問伺服器有沒有更新的位置，背景進行。
+  // 打開時問伺服器有沒有更新的位置，背景進行。先前斷過線也照問；問不到就算了，不重試。
   func checkRemote(_ id: String) async {
-    guard status.link != .offline, let p = try? await remote("/api/progress/" + id),
+    guard let p = try? await remote("/api/progress/" + id),
       let row = records[id]
     else { return }
     guard let here = row.local else {
