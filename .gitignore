@@ -1,0 +1,8 @@
+Config/Local.xcconfig
+*.xcodeproj
+.build/
+build/
+DerivedData/
+node_modules/
+.DS_Store
+xcuserdata/
