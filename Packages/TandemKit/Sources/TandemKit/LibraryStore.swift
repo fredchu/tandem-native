@@ -17,6 +17,7 @@ public final class LibraryStore {
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
   @ObservationIgnored var flushing = false
   @ObservationIgnored private var flushAgain = false
+  @ObservationIgnored private var answered = false  // 這一輪送進度時伺服器回應過
   @ObservationIgnored private var filler: Task<Void, Never>?
   @ObservationIgnored private var fillAgain = false
   @ObservationIgnored private var fillPhase = SyncStatus.Phase.idle
@@ -26,6 +27,8 @@ public final class LibraryStore {
   @ObservationIgnored private var reading = [String: Int]()  // 正在閱讀的檔案版本，不可刪
   @ObservationIgnored var readers = [String: WeakReader]()
   @ObservationIgnored private var monitor: NWPathMonitor?
+  @ObservationIgnored private let textGate = Gate()
+  @ObservationIgnored private let imageGate = Gate()
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
   @ObservationIgnored var interruptAt: Int?
@@ -81,11 +84,12 @@ public final class LibraryStore {
         })
       else { return }
       try await reconcile(entries)
-      await flush()
+      await flush(alive: true)
       startFill()
     } catch {
       isLoaded = true
-      if note(error) { status.link = .serverError }
+      let trouble = Trouble(error)
+      if trouble == .content { status.link = .serverError } else { judge(trouble) }
     }
   }
 
@@ -131,19 +135,18 @@ public final class LibraryStore {
     }
   }
 
-  // 記下連線狀況。回傳 true 表示是內容本身壞掉，跟連線無關。
-  private func note(_ error: Error) -> Bool {
-    if isBrokenContent(error) { return true }
-    if let code = (error as? HTTPFailure)?.code {
-      // 轉址代表被帶去登入頁，跟 401 一樣是身分沒帶到。
-      status.link = [401, 403].contains(code) || (300..<400).contains(code)
-        ? .unauthorized : .serverError
-    } else if error is URLError {
-      status.link = .offline
-    } else if !(error is CancellationError) {
-      status.link = .serverError
+  // 照這個原因改連線狀況。單獨一篇的逾時或伺服器錯誤不要拿來判斷。
+  private func judge(_ trouble: Trouble?) {
+    switch trouble {
+    case .identity: status.link = .unauthorized
+    case .offline, .timeout: status.link = .offline
+    case .server: status.link = .serverError
+    case nil, .cancelled, .content: break
     }
-    return false
+  }
+  // 使用者點的那一篇沒抓到：只有確定的原因才改連線狀況。
+  func judgeSingle(_ trouble: Trouble?) {
+    if trouble == .identity || trouble == .offline { judge(trouble) }
   }
   private func showPhase() {
     let phase = refreshing ? .library : fillPhase
@@ -328,8 +331,8 @@ public final class LibraryStore {
     update(id) { $0.pinned = on }
     if on && status.link == .online && records[id]?.images != .complete {
       Task {
-        if records[id]?.bundle == nil { await cache(id) }
-        if wifi { await pictures(id, room: .max) }
+        if records[id]?.bundle == nil { judgeSingle(await cache(id)) }
+        if wifi { judgeSingle(await pictures(id, room: .max)) }
         await evict()
       }
     }
@@ -432,44 +435,66 @@ extension LibraryStore {
     try? FileManager.default.removeItem(at: root.appendingPathComponent(folder))
   }
 
-  // 抓一項的文字。
-  func cache(_ id: String, later: Bool = false) async {
-    guard let env, let row = records[id], row.visible else { return }
+  // 抓一項的文字。回傳沒成功的原因。
+  @discardableResult func cache(_ id: String, later: Bool = false) async -> Trouble? {
+    guard let env, let row = records[id], row.visible else { return nil }
+    let (gate, send) = (textGate, fetch)
     let job = Download(
-      root: env.root, id: id, interrupt: interruptAt, fetch: fetch, previous: row.bundle)
+      root: env.root, id: id, interrupt: interruptAt, fetch: { try await gate.run($0, send) },
+      previous: row.bundle)
     do {
-      let content = try await Task.detached { try await job.run() }.value
+      let content = try await job.run()
       guard records[id]?.bundle?.folder == row.bundle?.folder, records[id]?.visible == true else {
         discard(content.folder)
-        return
+        return nil
       }
       update([id], later: later) {
         if $0.bundle?.pictures != content.pictures { $0.need = nil }
         $0.bundle = content
         $0.text = .complete
         $0.images = content.missing == 0 ? .complete : .partial
+        $0.textRetry = nil
       }
       if let old = row.bundle { discard(old.folder) }
+      return nil
     } catch {
-      if note(error), records[id]?.bundle == nil {
-        update([id], later: later) { $0.text = .failed }
+      let trouble = Trouble(error)
+      if trouble != .cancelled, trouble != .identity {
+        update([id], later: later) {
+          $0.textRetry = $0.textRetry ?? Retry()
+          $0.textRetry?.fail()
+          if trouble == .content, $0.bundle == nil { $0.text = .failed }
+        }
       }
+      return trouble
     }
   }
   // 只補缺的圖。room 是這一項的圖最多能占多少。
-  func pictures(_ id: String, room: Int64, later: Bool = false) async {
-    guard let env, let content = records[id]?.bundle, !content.wanted.isEmpty else { return }
-    let job = Pictures(root: env.root, room: room, fetch: fetch)
+  @discardableResult func pictures(_ id: String, room: Int64, later: Bool = false) async -> Trouble?
+  {
+    guard let env, let content = records[id]?.bundle, !content.wanted.isEmpty else { return nil }
+    let (gate, send) = (imageGate, fetch)
+    let job = Pictures(root: env.root, room: room, fetch: { try await gate.run($0, send) })
     hold(content.folder)
     defer { release(content.folder) }
-    let result = await Task.detached { await job.run(content) }.value
+    let result = await job.run(content)
     update([id], later: later) {
       guard $0.bundle?.folder == content.folder else { return }
-      $0.bundle = result.content
+      // 等的時候可能有別人也補了東西，只加自己的。
+      $0.bundle?.files.merge(result.files) { old, _ in old }
+      let broken = ($0.bundle?.broken ?? []).union(result.broken)
+      $0.bundle?.broken = broken.isEmpty ? nil : broken
+      $0.bundle?.shaky = result.shaky.isEmpty ? nil : result.shaky
       $0.need = result.need
-      $0.images = result.content.missing == 0 ? .complete : .partial
+      $0.images = $0.bundle?.missing == 0 ? .complete : .partial
+      if result.shaky.isEmpty {
+        $0.imageRetry = nil
+      } else {
+        $0.imageRetry = $0.imageRetry ?? Retry()
+        $0.imageRetry?.fail()
+      }
     }
-    if let error = result.halt { _ = note(error) }
+    return result.trouble
   }
   private func wantsImages(_ row: Record) -> Bool {
     guard wifi, row.visible else { return false }
@@ -499,37 +524,67 @@ extension LibraryStore {
     }
   }
   private func fill() async {
-    let texts = ranked().filter { row in
-      guard row.visible else { return false }
-      if let saved = row.bundle { return wifi && saved.checked.timeIntervalSinceNow < -604800 }
-      return row.pinned || keepsText(row)
-    }
-    for (i, row) in texts.enumerated() {
-      guard status.link == .online else { return }
-      fillPhase = .texts(done: i, total: texts.count)
-      showPhase()
-      await cache(row.entry.id, later: true)
-    }
+    guard await fillTexts() else { return }
     // 照順序往下分空間，分完就停。排在後面、已經在手機裡的，等一下由 evict 讓位。
     let order = ranked()
     let total = order.filter { wantsImages($0) && $0.bundle?.wanted.isEmpty == false }.count
     var room = policy.limitBytes
     for row in order where keepsText(row) { room -= row.bundle?.usage.text ?? 0 }
     var done = 0
+    var streak = Streak()
     for id in order.map(\.entry.id) {
       guard let row = records[id], let content = row.bundle else { continue }
-      if wantsImages(row), !content.wanted.isEmpty {
-        guard status.link == .online else { return }
+      if wantsImages(row), !content.wanted.isEmpty, row.imageRetry?.waits != true {
+        guard status.link == .online, !Task.isCancelled else { return }
         fillPhase = .images(done: done, total: total)
         showPhase()
         let left = room - (keepsText(row) ? 0 : content.usage.text)
         if !row.pinned, left <= 0 || (row.need ?? 0) > left { break }
-        await pictures(id, room: row.pinned ? .max : left, later: true)
+        let trouble = await pictures(id, room: row.pinned ? .max : left, later: true)
+        if streak.add(trouble) {
+          judge(trouble)
+          return
+        }
         done += 1
       }
       room -= records[id].map(evictable) ?? 0
     }
     await evict()
+  }
+  // 四篇同時抓。出過錯的排最後，還沒到再試時間的先跳過。回傳 false 表示連線有問題，停住。
+  private func fillTexts() async -> Bool {
+    let rows = ranked().filter { row in
+      guard row.visible, row.textRetry?.waits != true else { return false }
+      if let saved = row.bundle { return wifi && saved.checked.timeIntervalSinceNow < -604800 }
+      return row.pinned || keepsText(row)
+    }
+    let queue = (rows.filter { $0.textRetry == nil } + rows.filter { $0.textRetry != nil })
+      .map(\.entry.id)
+    var streak = Streak()
+    var started = 0
+    var done = 0
+    var stopped = false
+    await withTaskGroup(of: Trouble?.self) { group in
+      while true {
+        while !stopped, started < queue.count, status.link == .online, !Task.isCancelled,
+          streak.allows(running: started - done)
+        {
+          let id = queue[started]
+          started += 1
+          group.addTask { await self.cache(id, later: true) }
+        }
+        fillPhase = .texts(done: done, total: queue.count)
+        showPhase()
+        guard let trouble = await group.next() else { break }
+        done += 1
+        if !stopped, streak.add(trouble) {
+          stopped = true
+          judge(trouble)
+          group.cancelAll()
+        }
+      }
+    }
+    return !stopped && status.link == .online && !Task.isCancelled
   }
 }
 
@@ -581,24 +636,53 @@ extension LibraryStore {
     return try JSONDecoder().decode(Position.self, from: bytes)
   }
 
-  func flush() async {
+  // alive：剛剛才連上過伺服器，這時單筆失敗就是那一筆的問題。
+  func flush(alive: Bool = false) async {
     guard env?.allowsWrites == true else { return }
     flushAgain = true
     guard !flushing else { return }
     flushing = true
     defer { flushing = false }
+    answered = alive
     while flushAgain {
       flushAgain = false
-      for id in records.values.filter({ $0.baseAt != nil }).map(\.entry.id) {
-        guard await send(id) else { return }
+      var streak = Streak()
+      var failed = [String]()
+      var last: Trouble?
+      var stopped = false
+      for id in waitingToSend() {
+        let trouble = await send(id)
+        stopped = streak.add(trouble)
+        if streak.count > 0 {
+          failed.append(id)
+          last = trouble
+        } else if stopped {
+          last = trouble
+        }
+        if stopped { break }
       }
+      // 伺服器一次都沒回應過，就是連不上，不算哪一筆的錯，也不拉長等待。
+      if stopped || !answered { judge(last) }
+      if answered {
+        update(failed) {
+          $0.sendRetry = $0.sendRetry ?? Retry()
+          $0.sendRetry?.fail()
+        }
+      }
+      if stopped { return }
     }
   }
-  // 回傳 false 表示連線或身分有問題，整個清單先停住。
-  private func send(_ id: String) async -> Bool {
+  private func waitingToSend() -> [String] {
+    records.values.filter {
+      $0.baseAt != nil && $0.local != nil && $0.visible && !$0.dead && $0.conflict == nil
+        && $0.sendRetry?.waits != true
+    }.sorted { ($0.sendRetry?.count ?? 0, $0.local!.at) < ($1.sendRetry?.count ?? 0, $1.local!.at) }
+      .map(\.entry.id)
+  }
+  private func send(_ id: String) async -> Trouble? {
     guard let row = records[id], row.visible, !row.dead, row.conflict == nil,
       let base = row.baseAt, let current = row.local
-    else { return true }
+    else { return nil }
     let p = row.verifying ?? current
     let path = "/api/progress/" + id
     let mine = Set(row.sent ?? [])
@@ -606,6 +690,7 @@ extension LibraryStore {
       update(id) {
         $0.verifying = nil
         $0.sent = nil
+        $0.sendRetry = nil
         $0.entry.progress = position
         $0.baseAt = $0.local == p ? nil : position.at
       }
@@ -614,14 +699,15 @@ extension LibraryStore {
     do {
       if row.verifying == nil {
         let latest = try await remote(path)
+        answered = true
         guard records[id]?.local == current else {
           flushAgain = true
-          return true
+          return nil
         }
         let same = latest?.samePlace(p) == true
         if let latest, latest.at > base, !same, !mine.contains(latest.at) {
           update(id) { $0.conflict = latest }
-          return true
+          return nil
         }
         if !same || (latest?.at ?? 0) < p.at {
           update(id) { $0.sent = ($0.sent ?? []) + [p.at] }
@@ -631,6 +717,7 @@ extension LibraryStore {
       }
       let history = try JSONDecoder().decode(
         [Position].self, from: await fetch(path + "/history"))
+      answered = true
       let race = history.filter { $0.at > base && !mine.contains($0.at) && !$0.samePlace(p) }
         .max { $0.at < $1.at }
       if let race {
@@ -643,18 +730,16 @@ extension LibraryStore {
       }
     } catch let failure as HTTPFailure where failure.code == 409 {
       do {
-        guard let other = try await remote(path) else { return true }
+        guard let other = try await remote(path) else { return nil }
         if other.samePlace(p) { delivered(other) } else { update(id) { $0.conflict = other } }
-      } catch {
-        _ = note(error)
-        return false
-      }
+      } catch { return Trouble(error) }
     } catch let failure as HTTPFailure where [400, 404].contains(failure.code) {
       update(id) { $0.dead = true }
     } catch {
-      if note(error) { status.link = .serverError }
-      return false
+      let trouble = Trouble(error)
+      // 回來的東西看不懂，留著下次再問。
+      return trouble == .content ? .server : trouble
     }
-    return true
+    return nil
   }
 }

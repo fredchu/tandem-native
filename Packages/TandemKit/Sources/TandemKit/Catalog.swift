@@ -43,6 +43,7 @@ struct Record: Codable, Sendable, Equatable {
   var successor: String?
   var bundle: Content?, opened: Date?
   var need: Int64?  // 這篇的圖至少要多少空間；放不下時記著，免得每次同步都重抓
+  var textRetry: Retry?, imageRetry: Retry?, sendRetry: Retry?  // 出過錯、還沒成功的
   var text = LocalState.none, images = LocalState.none
   var item: LibraryItem {
     let e = entry
@@ -67,6 +68,17 @@ struct Record: Codable, Sendable, Equatable {
     v.text = text
     v.images = images
     return v
+  }
+}
+
+// 單篇出錯時記下何時再試。第一次下回同步就再試，之後一分、四分、十六分……最久一天。
+struct Retry: Codable, Sendable, Equatable {
+  var count = 0
+  var after = Date.distantPast
+  var waits: Bool { after > .now }
+  mutating func fail() {
+    count += 1
+    after = count == 1 ? .now : .now + min(86400, 60 * pow(4, Double(count - 2)))
   }
 }
 
@@ -148,16 +160,73 @@ struct Disk: Sendable {
 }
 
 struct HTTPFailure: Error { let code: Int }
-// 內容本身壞掉才回 true；斷線、身分、伺服器忙碌都不是內容的錯，之後要再試。
-func isBrokenContent(_ error: Error) -> Bool {
-  if let e = error as? HTTPFailure {
-    return (400..<500).contains(e.code) && ![401, 403, 408, 429].contains(e.code)
+// 一次請求為什麼沒成功。
+enum Trouble: Error {
+  case cancelled
+  case content  // 內容本身壞掉，伺服器有好好回答
+  case identity  // 身分沒帶到，再試別篇也一樣
+  case offline  // 確定連不上
+  case timeout, server  // 可能只是這一篇，連續幾篇才算伺服器的問題
+  init(_ error: Error) {
+    switch error {
+    case let known as Trouble: self = known
+    case is CancellationError: self = .cancelled
+    case is DecodingError, is ReaderError: self = .content
+    case let e as HTTPFailure:
+      switch e.code {
+      case 401, 403, 300..<400: self = .identity  // 轉址代表被帶去登入頁
+      case 408, 429: self = .server
+      case 400..<500: self = .content
+      default: self = .server
+      }
+    case let e as URLError:
+      switch e.code {
+      case .cancelled: self = .cancelled
+      case .badURL: self = .content
+      case .timedOut: self = .timeout
+      default: self = .offline
+      }
+    default: self = .server
+    }
   }
-  return error is DecodingError || error is ReaderError || (error as? URLError)?.code == .badURL
+}
+// 連續三篇都連不上或伺服器出錯，才當成伺服器或網路的問題。
+struct Streak {
+  static let limit = 3
+  private(set) var count = 0
+  // 回傳 true 表示該停了。
+  mutating func add(_ trouble: Trouble?) -> Bool {
+    switch trouble {
+    case nil, .content: count = 0
+    case .cancelled, .identity: return true
+    case .offline, .timeout, .server: count += 1
+    }
+    return count >= Self.limit
+  }
+  // 已經有幾個在路上時，還能不能再開一個。出過錯就收斂，免得伺服器掛了還多敲。
+  func allows(running: Int) -> Bool {
+    running < (count == 0 ? Gate.width : Self.limit - count)
+  }
+}
+// 同時最多四個請求，先來先走。
+actor Gate {
+  static let width = 4
+  private var free = Gate.width
+  private var waiting = [CheckedContinuation<Void, Never>]()
+  func run(_ path: String, _ fetch: Fetch) async throws -> Data {
+    if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
+    defer { if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() } }
+    try Task.checkCancellation()
+    return try await fetch(path)
+  }
 }
 final class Transport: NSObject, URLSessionTaskDelegate {
-  static let session = URLSession(
-    configuration: .ephemeral, delegate: Transport(), delegateQueue: nil)
+  static let session: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    // 文字四個、圖片四個，再留位子給使用者剛點的與送進度。
+    config.httpMaximumConnectionsPerHost = 12
+    return URLSession(configuration: config, delegate: Transport(), delegateQueue: nil)
+  }()
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,

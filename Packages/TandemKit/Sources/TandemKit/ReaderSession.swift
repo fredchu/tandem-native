@@ -283,7 +283,7 @@ extension LibraryStore {
         }
       }
       guard status.link != .offline, records[id]?.visible == true else { throw .notOnDevice }
-      await cache(id)
+      judgeSingle(await cache(id))
       book = await load(id, root: env.root)
       fresh = true
     }

@@ -23,6 +23,7 @@ struct Content: Codable, Sendable, Equatable {
   var files = [String: File]()
   var pictures = Set<String>()
   var broken: Set<String>?  // 伺服器給不出來的圖，整篇重新核對時才再試
+  var shaky: Set<String>?  // 上次暫時抓不到的圖，下次排後面
   var external = 0
   var cover: String?
   func url(_ path: String, root: URL) -> URL? {
@@ -38,7 +39,10 @@ struct Content: Codable, Sendable, Equatable {
   var missing: Int { pictures.subtracting(files.keys).count }
   // 封面不在內文裡，缺了不算缺圖。
   var missingInText: Int { pictures.subtracting(files.keys).subtracting([cover].compactMap { $0 }).count }
-  var wanted: [String] { pictures.subtracting(files.keys).subtracting(broken ?? []).sorted() }
+  var wanted: [String] {
+    let left = pictures.subtracting(files.keys).subtracting(broken ?? []).sorted()
+    return left.filter { shaky?.contains($0) != true } + left.filter { shaky?.contains($0) == true }
+  }
   var usage: StorageUsage {
     var u = StorageUsage()
     for file in files.values {
@@ -54,7 +58,7 @@ typealias Fetch = @Sendable (String) async throws -> Data
 struct Download: Sendable {
   let root: URL, id: String, interrupt: Int?, fetch: Fetch
   let previous: Content?
-  func run() async throws -> Content {
+  @concurrent func run() async throws -> Content {
     let fm = FileManager.default
     let parent = "content/" + id + "/"
     var result = Content(folder: parent + UUID().uuidString)
@@ -152,33 +156,73 @@ struct Download: Sendable {
 struct Pictures: Sendable {
   let root: URL, room: Int64, fetch: Fetch
   struct Result: Sendable {
-    var content: Content
+    var files = [String: Content.File]()
+    var broken = Set<String>()
+    var shaky = Set<String>()
     var need: Int64?  // 放不下時，至少需要多少
-    var halt: Error?
+    var trouble: Trouble?
   }
-  func run(_ content: Content) async -> Result {
-    var result = Result(content: content)
-    var used = content.usage.images
+  // 四張同時抓，但照順序收：空間分給排在前面的，放不下就停。
+  @concurrent func run(_ content: Content) async -> Result {
+    let wanted = content.wanted
     let folder = root.appendingPathComponent(content.folder)
-    for path in content.wanted {
-      do {
-        let bytes = try await fetch(path)
-        guard !bytes.isEmpty else { throw ReaderError.unreadable }
-        let size = Int64(bytes.count)
-        guard used + size <= room else {
-          result.need = used + size
-          return result
+    var result = Result()
+    var used = content.usage.images
+    var streak = Streak()
+    var answered = false
+    await withTaskGroup(of: (Int, Swift.Result<Data, Error>).self) { group in
+      var ready = [Int: Swift.Result<Data, Error>]()
+      var next = 0
+      var turn = 0
+      func launch() {
+        while next < wanted.count, streak.allows(running: next - turn) {
+          let (i, path) = (next, wanted[next])
+          group.addTask {
+            do { return (i, .success(try await fetch(path))) } catch { return (i, .failure(error)) }
+          }
+          next += 1
         }
-        let name = UUID().uuidString + "." + URL(fileURLWithPath: path).pathExtension.prefix(8)
-        try bytes.write(to: folder.appendingPathComponent(name), options: .atomic)
-        result.content.files[path] = .init(name: name, bytes: size, image: true)
-        used += size
-      } catch {
-        guard isBrokenContent(error) else {
-          result.halt = error
-          return result
+      }
+      launch()
+      while let (i, data) = await group.next() {
+        ready[i] = data
+        while let data = ready.removeValue(forKey: turn) {
+          let path = wanted[turn]
+          turn += 1
+          var trouble: Trouble?
+          do {
+            let bytes = try data.get()
+            guard !bytes.isEmpty else { throw ReaderError.unreadable }
+            let size = Int64(bytes.count)
+            guard used + size <= room else {
+              result.need = used + size
+              group.cancelAll()
+              return
+            }
+            let name = UUID().uuidString + "." + URL(fileURLWithPath: path).pathExtension.prefix(8)
+            try bytes.write(to: folder.appendingPathComponent(name), options: .atomic)
+            result.files[path] = .init(name: name, bytes: size, image: true)
+            used += size
+            answered = true
+          } catch {
+            trouble = Trouble(error)
+            switch trouble {
+            case .content:
+              result.broken.insert(path)
+              answered = true
+            case .cancelled, .identity: break
+            default: result.shaky.insert(path)
+            }
+          }
+          if streak.add(trouble) {
+            result.trouble = trouble
+            group.cancelAll()
+            return
+          }
+          // 一張都沒拿到，也算這一篇沒成功。
+          if turn == wanted.count, !answered { result.trouble = trouble }
         }
-        result.content.broken = (result.content.broken ?? []).union([path])
+        launch()
       }
     }
     return result
