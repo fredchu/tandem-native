@@ -67,7 +67,7 @@ public final class LibraryStore {
     let absent = Set(records.keys).subtracting(ids)
     let baseline: Int = try disk?.read("baseline") ?? items.count
     let paused = entries.count * 5 <= baseline * 4
-    if !paused { try disk?.queue.write { try Disk.set($0, "baseline", entries.count) } }
+    if !paused { try await disk?.queue.write { try Disk.set($0, "baseline", entries.count) } }
     var moves = [String: [String]]()
     if !absent.isEmpty {
       for e in entries where records[e.id] == nil {
