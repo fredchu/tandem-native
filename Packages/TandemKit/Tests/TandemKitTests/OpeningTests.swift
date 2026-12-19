@@ -66,4 +66,43 @@ import Testing
     for _ in 0..<500 where s.items.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     check(s)
   }
+  // 第一個畫面搭好之前，書櫃就要在。中間沒有任何 await。
+  @Test func shelfIsThereBeforeFirstFrame() async throws {
+    try await prepared()
+    let s = f.store()
+    s.fetch = { _ in throw URLError(.notConnectedToInternet) }
+    s.openEarly()
+    s.finishEarly(within: 5)
+    #expect(s.isLoaded)
+    check(s)
+    await s.refresh()
+    check(s)
+  }
+  // 資料庫被佔住：只等一下下就放手，之後照平常的路自己接上。
+  @Test func earlyOpeningNeverHangs() async throws {
+    try await prepared()
+    let other = try DatabaseQueue(path: f.root.appendingPathComponent("library.sqlite").path)
+    let (holding, ready) = AsyncStream<Void>.makeStream()
+    let (done, finish) = AsyncStream<Void>.makeStream()
+    let writer = Task.detached {
+      try other.inTransaction(.exclusive) { _ in
+        ready.finish()
+        let wait = DispatchSemaphore(value: 0)
+        Task { for await _ in done {}; wait.signal() }
+        wait.wait()
+        return .commit
+      }
+    }
+    for await _ in holding {}
+    let s = f.store()
+    s.fetch = { _ in throw URLError(.notConnectedToInternet) }
+    s.openEarly()
+    s.finishEarly(within: 0.05)
+    #expect(!s.isLoaded && s.items.isEmpty)
+    async let opened: Void = s.refresh()
+    finish.finish()
+    await opened
+    check(s)
+    try await writer.value
+  }
 }

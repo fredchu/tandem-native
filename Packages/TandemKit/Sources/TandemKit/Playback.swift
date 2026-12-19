@@ -536,7 +536,7 @@ public final class PlaybackController {
       guard phase != .idle, opened || core.desired else { return }  // 重開 App 還沒按播放，不去占鎖定畫面
       system.show(
         .init(
-          id: itemID, title: item.title, source: item.source,
+          id: itemID, number: item.no, title: item.title, source: item.source,
           chapter: chapter(at: elapsed)?.title ?? item.title, duration: duration, elapsed: elapsed, rate: rate,
           playing: phase == .playing, cover: sound?.cover))
     #endif

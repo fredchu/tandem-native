@@ -5,17 +5,18 @@
   // 鎖定畫面、控制中心、耳機、來電。只轉達，判斷都在播放控制器。
   @MainActor final class SystemControls {
     struct Info {
-      var id: String, title: String, source: String, chapter: String
+      var id: String, number: Int?, title: String, source: String, chapter: String
       var duration: Double, elapsed: Double, rate: Double, playing: Bool
       var cover: URL?
     }
     private unowned let playback: PlaybackController
     private var notes = [NSObjectProtocol](), targets = [(MPRemoteCommand, Any)]()
-    private var artwork: (url: URL, image: MPMediaItemArtwork)?
+    private var artwork: (key: [String], image: MPMediaItemArtwork)?
 
     init(_ playback: PlaybackController) {
       self.playback = playback
-      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+      // 長時間口語內容，跟系統的 Podcast 走同一個輸出。這個設定不能再帶其他選項。
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
       on(AVAudioSession.interruptionNotification) { playback, info in
         let type = (info[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
         let options = AVAudioSession.InterruptionOptions(
@@ -86,15 +87,14 @@
         MPNowPlayingInfoPropertyDefaultPlaybackRate: info.rate,
       ]
       if info.chapter != info.title { now[MPMediaItemPropertyAlbumTitle] = info.chapter }
-      if artwork?.url != info.cover {
-        artwork = info.cover.flatMap { url in
-          UIImage(contentsOfFile: url.path).map { image in
-            // 系統會在別的執行緒要圖。
-            (url, MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image })
-          }
-        }
+      let key = [info.id, info.title, info.cover?.path ?? ""]
+      if artwork?.key != key {
+        let image = info.cover.flatMap { UIImage(contentsOfFile: $0.path) }
+          ?? TapeArtwork.draw(id: info.id, number: info.number, title: info.title)
+        // 系統會在別的執行緒要圖。
+        artwork = (key, MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image })
       }
-      if let artwork { now[MPMediaItemPropertyArtwork] = artwork.image }
+      now[MPMediaItemPropertyArtwork] = artwork?.image
       MPNowPlayingInfoCenter.default().nowPlayingInfo = now
     }
   }

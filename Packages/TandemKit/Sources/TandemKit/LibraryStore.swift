@@ -21,6 +21,7 @@ public final class LibraryStore {
   @ObservationIgnored private var refreshing = false
   @ObservationIgnored private var refreshAgain = false
   @ObservationIgnored private var opening: Task<Void, Error>?
+  @ObservationIgnored private var early: EarlyLoad?
   @ObservationIgnored private var reopener: Task<Void, Never>?
   @ObservationIgnored private var reopenTries = 0
   @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
@@ -194,10 +195,24 @@ public final class LibraryStore {
   }
   private func load() async throws {
     guard disk == nil, let root = env?.root else { return }
-    let (db, rows) = try await Task.detached {
-      let db = try Disk(root: root)
-      return (db, try await db.load())
-    }.value
+    let reading = early ?? EarlyLoad(root)
+    early = nil
+    let (db, rows) = try await reading.task.value
+    guard disk == nil else { return }  // 等的時候 finishEarly 已經放上去了
+    try install(db, rows, root)
+  }
+  /// 程式一開始就叫：在背景先讀書櫃，跟系統搭第一個畫面同時進行。
+  public func openEarly() {
+    guard disk == nil, early == nil, let root = env?.root else { return }
+    early = EarlyLoad(root)
+  }
+  /// 第一個畫面要搭之前叫：讀好了就直接放上去，畫面一出來就有書櫃。等不到就算了，start() 會照平常的路接著做。
+  public func finishEarly(within seconds: Double = 0.3) {
+    guard disk == nil, let root = env?.root, let (db, rows) = early?.wait(seconds) else { return }
+    try? install(db, rows, root)
+    if disk != nil { early = nil }
+  }
+  private func install(_ db: Disk, _ rows: [Record], _ root: URL) throws {
     // 全部讀到了才算開好。只開一半就當成開好，之後不會再讀，釘選和待送的看起來就不見了。
     let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
     let last: Date? = try Self.readable { try db.read("sync") }
@@ -853,6 +868,31 @@ extension LibraryStore {
     guard let stop else { return status.link == .online }
     judge(stop)
     return false
+  }
+}
+
+// 背景讀書櫃。平常用 task 等；第一個畫面前可以用 wait 短短等一下。
+final class EarlyLoad: Sendable {
+  let task: Task<(Disk, [Record]), Error>
+  private let result: Box
+  private final class Box: Sendable {
+    let done = DispatchSemaphore(value: 0), value = Mutex<(Disk, [Record])?>(nil)
+  }
+  init(_ root: URL) {
+    let box = Box()
+    result = box
+    task = Task.detached(priority: .userInitiated) {
+      defer { box.done.signal() }
+      let db = try Disk(root: root)
+      let rows = try await db.load()
+      box.value.withLock { $0 = (db, rows) }
+      return (db, rows)
+    }
+  }
+  func wait(_ seconds: Double) -> (Disk, [Record])? {
+    guard result.done.wait(timeout: .now() + seconds) == .success else { return nil }
+    result.done.signal()
+    return result.value.withLock { $0 }
   }
 }
 
