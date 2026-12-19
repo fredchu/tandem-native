@@ -47,7 +47,7 @@ struct ShelfView: View {
                         }
                     }
                 }
-                .navigationDestination(for: String.self) { id in ReaderView(id: id, next: nextID(after: id)) }
+                .navigationDestination(for: String.self) { id in ReaderView(id: id, next: nextID(after:)) }
         }
         .sheet(isPresented: $arranging) { ArrangeView(shelf: shelf, groups: groups) }
         .onChange(of: key, initial: true) { groups = make() }

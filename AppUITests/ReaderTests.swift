@@ -1,0 +1,216 @@
+import XCTest
+
+// 連本機示範伺服器：PORT=18772 Tools/demo/run.sh。沒開就跳過，不算過。
+nonisolated final class ReaderTests: XCTestCase {
+    static let server = "http://localhost:18772"
+    @MainActor private var app: XCUIApplication { XCUIApplication() }
+
+    @MainActor private func launch(_ options: [String] = [], server: String = ReaderTests.server, fresh: Bool = true) async throws {
+        if server == Self.server {
+            let ok = try? await URLSession.shared.data(from: URL(string: server + "/api/library")!)
+            try XCTSkipIf(ok == nil, "示範伺服器沒開")
+        }
+        continueAfterFailure = false
+        let app = self.app
+        app.launchArguments = ["-server", server, fresh ? "-fresh" : "-keep", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"] + options
+        app.launch()
+    }
+
+    @MainActor private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name; a.lifetime = .keepAlways
+        add(a)
+    }
+
+    @MainActor private func row(_ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+    }
+
+    @MainActor private func find(_ title: String) {
+        app.tabBars.buttons["搜尋"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(title)
+        XCTAssertTrue(row(title).waitForExistence(timeout: 20))
+    }
+
+    @MainActor private func open(_ title: String) {
+        find(title)
+        row(title).tap()
+        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor private var status: XCUIElement { app.buttons["reader.status"] }
+
+    @MainActor func testScrollThenBackUpdatesRow() async throws {
+        try await launch()
+        open("清晨散步 29")
+        shot("reader")
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3), "往下讀，上下列要收起來")
+        shot("readerHidden")
+        // 上下列收起來時，邊緣右滑也要能返回
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '清晨散步 29' AND label CONTAINS '讀到'")).firstMatch.waitForExistence(timeout: 5), row("清晨散步 29").label)
+    }
+
+    @MainActor func testTapBringsBarsBack() async throws {
+        try await launch()
+        open("清晨散步 29")
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3))
+        app.webViews.firstMatch.swipeDown(velocity: 200)
+        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3), "往上捲要叫回來")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3), "輕點收起來")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3), "再點叫回來")
+    }
+
+    @MainActor func testContentsJumpAndReopen() async throws {
+        try await launch()
+        open("港邊的一日")
+        XCTAssertTrue(status.label.contains("第 1／4 章"), status.label)
+        app.buttons["目錄"].tap()
+        XCTAssertTrue(app.buttons["chapter.2"].waitForExistence(timeout: 3))
+        shot("readerContents")
+        app.buttons["chapter.2"].tap()
+        XCTAssertTrue(status.waitLabel("第 3／4 章"), status.label)
+        app.buttons["下一章"].tap()
+        XCTAssertTrue(status.waitLabel("第 4／4 章"), status.label)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("港邊的一日").waitForExistence(timeout: 3))
+        row("港邊的一日").tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitLabel("第 4／4 章"), "重開要回到原處：\(status.label)")
+    }
+
+    @MainActor func testImageOpensFullScreen() async throws {
+        try await launch()
+        // 這篇不在預設示範資料裡，要自己放一篇有本機圖片的文章
+        let (data, _) = try await URLSession.shared.data(from: URL(string: Self.server + "/api/library")!)
+        try XCTSkipUnless(String(decoding: data, as: UTF8.self).contains("有圖的一篇"), "示範書庫沒有本機圖片")
+        open("有圖的一篇")
+        sleep(3) // 等圖片存好
+        let image = app.webViews.images.firstMatch
+        for _ in 0 ..< 6 where !(image.exists && image.isHittable) { app.webViews.firstMatch.swipeUp(velocity: .slow) }
+        XCTAssertTrue(image.exists)
+        image.tap()
+        XCTAssertTrue(app.buttons["關閉"].waitForExistence(timeout: 3))
+        shot("readerImage")
+        app.buttons["關閉"].tap()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 3), "關掉圖片要回到同一篇")
+    }
+
+    @MainActor func testOtherKindsOpen() async throws {
+        try await launch()
+        for (title, name) in [("論語", "readerVertical"), ("夜車廣播", "readerAudio"), ("雙語晨讀", "readerBilingual")] {
+            app.terminate()
+            try await launch(fresh: false)
+            open(title)
+            sleep(1)
+            shot(name)
+        }
+    }
+
+    @MainActor func testDisplayPanel() async throws {
+        try await launch()
+        open("巷口的書店")
+        app.buttons["顯示"].tap()
+        let stepper = app.steppers["字級"]
+        XCTAssertTrue(stepper.waitForExistence(timeout: 3))
+        shot("readerDisplay")
+        stepper.buttons.element(boundBy: 1).tap()
+        XCTAssertEqual(stepper.value as? String, "18", app.debugDescription)
+    }
+
+    @MainActor func testEndOffersNext() async throws {
+        try await launch()
+        app.tabBars.buttons["文章"].tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-' AND label CONTAINS '晨讀'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        first.tap()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 10))
+        let next = app.buttons["reader.next"]
+        for _ in 0 ..< 12 where !next.exists { app.webViews.firstMatch.swipeUp() }
+        shot("readerEnd")
+        XCTAssertTrue(next.waitForExistence(timeout: 3), status.exists ? status.label : "沒有狀態")
+        let here = app.navigationBars.firstMatch.identifier
+        next.tap()
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertNotEqual(app.navigationBars.firstMatch.identifier, here)
+        app.navigationBars.buttons.firstMatch.tap() // 返回是回清單，不是回上一篇
+        XCTAssertTrue(app.buttons["group.all"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testOfflineOpensSavedAndExplainsMissing() async throws {
+        try await launch()
+        find("巷口的書店")
+        sleep(6) // 等背景把文章文字存好
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        try await launch(server: "http://localhost:9", fresh: false) // 沒人在聽的埠，等於斷網
+        open("巷口的書店")
+        app.navigationBars.buttons.firstMatch.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.buttons.firstMatch.tap()
+        field.typeText("山路")
+        row("山路的回聲").tap()
+        let save = app.buttons["有網路時幫我存"]
+        XCTAssertTrue(save.waitForExistence(timeout: 20))
+        shot("readerNotSaved")
+        save.tap()
+        XCTAssertTrue(app.staticTexts["記下了，有網路就會存。"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor func testEveryErrorHasAWayOut() async throws {
+        for (kind, button) in [("missing", "回書櫃"), ("unreadable", "重新抓一次"), ("notOnDevice", "再試一次")] {
+            try await launch(["-readerError", kind])
+            find("巷口的書店")
+            row("巷口的書店").tap()
+            XCTAssertTrue(app.buttons[button].waitForExistence(timeout: 5), kind)
+            shot("reader-" + kind)
+            if kind == "missing" {
+                app.buttons[button].tap()
+                XCTAssertTrue(row("巷口的書店").waitForExistence(timeout: 3))
+            }
+        }
+    }
+
+    // 這台離線讀到一處、另一台讀到別處：要問，不可自己跳
+    @MainActor func testConflictAsks() async throws {
+        try await launch()
+        open("清晨散步 28")
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        app.webViews.firstMatch.swipeUp(velocity: .slow)
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        var r = URLRequest(url: URL(string: Self.server + "/api/progress/8828f49a3ae8f80e")!)
+        r.httpMethod = "PUT"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: ["ch": 0, "frac": 0.1, "all": 0.1, "at": Int(Date().timeIntervalSince1970 * 1000)])
+        let (_, answer) = try await URLSession.shared.data(for: r)
+        XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 200)
+        try await launch(fresh: false)
+        find("清晨散步 28")
+        row("清晨散步 28").tap()
+        let jump = app.alerts.buttons["跳過去"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 15))
+        shot("readerConflict")
+        jump.tap()
+        XCTAssertTrue(status.waitLabel("10%"), status.label)
+    }
+}
+
+extension XCUIElement {
+    @MainActor func waitLabel(_ text: String, timeout: TimeInterval = 5) -> Bool {
+        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label CONTAINS %@", text), object: self)], timeout: timeout) == .completed
+    }
+}

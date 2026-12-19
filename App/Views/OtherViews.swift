@@ -41,7 +41,7 @@ struct HomeView: View {
             }
             .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
-            .navigationDestination(for: String.self) { ReaderView(id: $0, next: Shelving.next(after: $0, in: reading + arrivals)) }
+            .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: reading + arrivals) } }
         }
         .sheet(isPresented: $showsSettings) { SettingsView() }
     }
@@ -218,7 +218,7 @@ struct SearchView: View {
             }
             .navigationTitle("搜尋")
             .toolbarTitleDisplayMode(.inlineLarge)
-            .navigationDestination(for: String.self) { ReaderView(id: $0, next: Shelving.next(after: $0, in: hits)) }
+            .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: hits) } }
         }
         .searchable(text: $query, prompt: "書名、作者、來源")
     }
@@ -279,7 +279,6 @@ extension StoragePolicy.Images {
 }
 
 struct SettingsView: View {
-    @Environment(AppSettings.self) private var settings
     @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
@@ -290,19 +289,9 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        @Bindable var settings = settings
         NavigationStack {
             Form {
-                Section("主題") {
-                    Picker("外觀", selection: $settings.theme) {
-                        Text("跟系統").tag(ThemeChoice.system)
-                        ForEach(ThemeID.allCases) { Text($0.name).tag(ThemeChoice.fixed($0)) }
-                    }
-                    if settings.theme == .system {
-                        Picker("白天用", selection: $settings.light) { ForEach(ThemeID.allCases.filter { !$0.isDark }) { Text($0.name) } }
-                        Picker("晚上用", selection: $settings.dark) { ForEach(ThemeID.allCases.filter(\.isDark)) { Text($0.name) } }
-                    }
-                }
+                ThemePickers()
                 Section {
                     Picker("自動存圖片", selection: policy(\.images.choice)) {
                         Text("不自動").tag(0)
@@ -332,21 +321,5 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
         }
         .sheetStyle(palette)
-    }
-}
-
-// U4 才做完整；先確認導覽推入與返回
-struct ReaderView: View {
-    let id: String
-    let next: String?
-    @Environment(LibraryStore.self) private var store
-    @Environment(\.palette) private var palette
-    var body: some View {
-        let item = store.items.first { $0.id == id }
-        ScrollView { Text(item?.title ?? "找不到").accessibilityIdentifier("reader.title").font(.title2.bold()).foregroundStyle(palette.ink).padding(22).frame(maxWidth: .infinity, alignment: .leading) }
-            .background(palette.card).padding(.horizontal, 8)
-            .background(palette.tape.ignoresSafeArea())
-            .navigationTitle(CatNo.text(item?.no)).toolbarTitleDisplayMode(.inline)
-            .toolbarVisibility(.hidden, for: .tabBar)
     }
 }

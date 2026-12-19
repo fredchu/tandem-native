@@ -38,6 +38,14 @@ struct TandemNativeApp: App {
         #endif
         let info = Bundle.main.infoDictionary ?? [:]
         let base = (info["TandemBaseURL"] as? String).flatMap(URL.init(string:)) ?? URL(string: "http://localhost")!
+        #if DEBUG
+        // 介面測試：連指定的示範伺服器，資料放另一個資料夾，永遠不送出寫入
+        if let i = CommandLine.arguments.firstIndex(of: "-server"), let url = URL(string: CommandLine.arguments[i + 1]) {
+            let root = URL.applicationSupportDirectory.appending(path: "TandemTest", directoryHint: .isDirectory)
+            if CommandLine.arguments.contains("-fresh") { try? FileManager.default.removeItem(at: root) }
+            return LibraryStore(environment: TandemEnvironment(baseURL: url, root: root, allowsWrites: false))
+        }
+        #endif
         let root = URL.applicationSupportDirectory.appending(path: "Tandem", directoryHint: .isDirectory)
         return LibraryStore(environment: TandemEnvironment(baseURL: base, root: root, allowsWrites: info["TandemAllowsWrites"] as? String == "YES"))
     }
