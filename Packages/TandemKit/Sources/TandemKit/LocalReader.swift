@@ -27,7 +27,9 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     let before = resources.count
     content = new
     for path in new.files.keys {
-      if let file = new.url(path, root: root) { resources[Self.key(path)] = file }
+      if let file = new.url(path, root: root) {
+        resources[Outside.isOutside(path) ? Outside.local(path) : Self.key(path)] = file
+      }
     }
     return resources.count > before
   }
@@ -58,7 +60,7 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
     guard let url = task.request.url else { return }
     if let file = file(for: url) {
-      answer(task, url, file)
+      reply(task, url, file)
     } else if let n = missingChapter(url), let fetchChapter {
       let key = ObjectIdentifier(task)
       waiting.insert(key)
@@ -67,7 +69,7 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
         // 網頁已經不要了就不能再回話。
         guard waiting.remove(key) != nil else { return }
         if let file = file(for: url) {
-          answer(task, url, file)
+          reply(task, url, file)
         } else {
           task.didReceive(
             HTTPURLResponse(
@@ -87,11 +89,29 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     else { return nil }
     return n
   }
-  private func answer(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL) {
-    guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
+  // 內文先在背景把外站圖的網址換成本機的，再交出去。
+  private func reply(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL) {
+    guard url.path.hasPrefix("/api/md/") || url.path.hasPrefix("/api/doc/") else {
+      return answer(task, url, file, try? Data(contentsOf: file, options: .mappedIfSafe))
+    }
+    let key = ObjectIdentifier(task)
+    waiting.insert(key)
+    Task {
+      let data = await Self.text(file)
+      guard waiting.remove(key) != nil else { return }
+      answer(task, url, file, data)
+    }
+  }
+  @concurrent private static func text(_ file: URL) async -> Data? {
+    guard let data = try? Data(contentsOf: file) else { return nil }
+    return await Outside.localized(data)
+  }
+  private func answer(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL, _ data: Data?) {
+    guard let data else {
       task.didFailWithError(URLError(.fileDoesNotExist))
       return
     }
+    var extra = [String: String]()
     let mime: String
     switch url.path {
     case "/index.html": mime = "text/html"
@@ -105,6 +125,10 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
       mime =
         type?.conforms(to: .image) == true || type?.conforms(to: .font) == true
         ? type?.preferredMIMEType ?? "application/octet-stream" : "application/octet-stream"
+    case let p where p.hasPrefix("/outside/"):
+      mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+      // 圖裡的程式本來就不會跑；就算被當成網頁打開，也什麼都不准做。
+      extra = ["X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"]
     default: mime = "application/json"
     }
     // 一定要帶狀態碼，不然頁面裡的 fetch 會當成失敗。
@@ -113,7 +137,7 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
         headerFields: [
           "Content-Type": mime + "; charset=utf-8", "Content-Length": String(data.count),
-        ])!)
+        ].merging(extra) { $1 })!)
     task.didReceive(data)
     task.didFinish()
   }

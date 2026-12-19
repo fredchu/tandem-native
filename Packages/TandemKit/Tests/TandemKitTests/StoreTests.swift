@@ -46,6 +46,7 @@ struct Fixture {
   func store(player: (any SoundPlayer)? = nil) -> LibraryStore {
     let store = LibraryStore(environment: env, player: player)
     store.fetch = { [demo] in try await demo.get($0) }
+    store.fetchOutside = { _ in throw URLError(.cannotFindHost) }  // 測試不可以連到真的外站
     return store
   }
 }

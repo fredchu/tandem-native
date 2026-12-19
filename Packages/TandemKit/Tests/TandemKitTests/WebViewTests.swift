@@ -102,6 +102,45 @@
       listener.cancel()
     }
 
+    // 外站圖存進手機後，離線也看得到；網頁要的都是本機網址；圖裡的程式不會跑。
+    @Test func outsidePicturesShowOfflineWithoutNetwork() async throws {
+      let svg = Data("<svg xmlns='http://www.w3.org/2000/svg' width='50' height='60' onload='parent.bad=1'><script>parent.bad=1;top.bad=1</script><rect width='50' height='60'/></svg>".utf8)
+      let html = "<img id='photo' src='https://photos.example/a.png?w=1&amp;h=2' srcset='https://photos.example/b.png 3x'><img id='svg' src='//photos.example/c.svg'><img id='lost' src='https://photos.example/lost.png'>" + text()
+      await server.set(text: html, image: png)
+      let s = f.store()
+      s.fetch = { [server] in try await server.get($0) }
+      s.fetchOutside = { [png] in
+        if $0.contains("lost") { throw Trouble.content }
+        return $0.hasSuffix(".svg") ? svg : png
+      }
+      s.wifi = true
+      s.setPolicy(.init(images: .all))
+      await s.refresh()
+      await s.settle()
+      let cold = f.store()
+      cold.fetch = { _ in throw URLError(.notConnectedToInternet) }
+      await cold.refresh()
+      let session = try await cold.openReader("a")
+      await show(session)
+      func height(_ id: String) async -> Int? {
+        await js(session, "return document.getElementById('\(id)').naturalHeight") as? Int
+      }
+      await wait { await height("photo") == 300 }
+      await wait { await height("svg") == 60 }
+      #expect(await js(session, "return document.getElementById('lost').classList.contains('broken')") as? Bool == true)
+      #expect(session.missingImages == 1)
+      #expect(await js(session, "return window.bad===undefined") as? Bool == true)
+      let asked = await js(session, "return performance.getEntriesByType('resource').map(e=>e.name).concat([...document.images].map(e=>e.currentSrc))") as? [String] ?? []
+      #expect(!asked.isEmpty && asked.allSatisfy { $0.hasPrefix("tandem://local/") }, "\(asked)")
+      var tapped: ReaderTap?
+      session.onTap = { tapped = $0 }
+      _ = await js(session, "document.getElementById('photo').click()")
+      await wait { tapped != nil }
+      guard case .image(let file) = tapped else { Issue.record("點圖沒有放大"); return }
+      #expect(file.isFileURL && UIImage(contentsOfFile: file.path) != nil)
+      await session.close()
+    }
+
     @Test func scrollThenTearDownKeepsPlaceAndReopensThere() async throws {
       let s = await store()
       let session = try await s.openReader("a")
