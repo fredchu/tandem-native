@@ -94,8 +94,10 @@ public final class PlaybackController {
   /// 回答 `conflict`。跟閱讀畫面問的是同一件事，答一次兩邊都結案。
   public func resolve(_ choice: ConflictChoice) {
     guard let store, let itemID else { return }
-    if let session = store.readers[itemID]?.session { return session.resolve(choice) }
+    // 那一章的文字還沒存時，聲音不必等它：聲音先過去，閱讀畫面自己會說明那一章在不在。
+    if let session = store.readers[itemID]?.session, choice == .here || !session.lacksRemote { return session.resolve(choice) }
     store.choose(itemID, choice)
+    if choice == .there { tellReader(force: true) }
     Task { await store.flush() }
   }
 

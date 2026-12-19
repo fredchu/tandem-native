@@ -158,6 +158,7 @@ public final class ReaderSession {
   private var id: String { store?.currentID(for: item.id) ?? item.id }
 
   private func lacks(_ n: Int) -> Bool { rest.contains(n) }
+  var lacksRemote: Bool { store?.records[id]?.conflict.map { lacks($0.ch) } ?? false }
   // 把還沒存的一章抓進手機。網頁要那一章時也走這裡，網頁自己不連網。
   private func bring(_ n: Int) async -> Trouble? {
     guard let store else { return .cancelled }

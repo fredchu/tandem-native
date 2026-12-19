@@ -337,6 +337,28 @@
       await show(session)
       return (s, session, fake)
     }
+    // 在「正在聽」答「跳過去」，可是那一章的文字抓不到：聲音先過去，不可以一直重問。
+    @Test func soundJumpDoesNotWaitForText() async throws {
+      await server.set(spoken: Self.spoken, pages: [:])
+      await server.set(books: ["a": 3])
+      await server.set(voiced: ["a"])
+      await server.set(ids: ["a"], status: ["/doc/a/2": 503])
+      let fake = FakePlayer()
+      let s = f.store(player: fake)
+      s.fetch = { [server] in try await server.get($0) }
+      await s.refresh()
+      let session = try await s.openReader("a")
+      await show(session)
+      s.playback.play("a")
+      await wait { s.playback.phase == .playing }
+      s.update("a") { $0.conflict = Position(ch: 2, cue: 4, sec: 40, all: 0.67, at: 5_000_000_000_000) }
+      #expect(s.playback.conflict != nil)
+      s.playback.resolve(.there)
+      await wait { s.playback.conflict == nil }
+      #expect(s.playback.conflict == nil && session.conflict == nil && s.playback.elapsed == 40)
+      await wait { await self.notice(session).contains("還沒存進手機") }
+      await session.close()
+    }
     // 畫面上看得到哪一句
     func seen(_ session: ReaderSession) async -> String {
       await js(session, "const h=document.querySelector('main').getBoundingClientRect();return [...document.querySelectorAll('p.say')].filter(p=>{const r=p.getBoundingClientRect();return r.bottom>h.top+8&&r.top<h.bottom-8}).map(p=>p.textContent).join('|')") as? String ?? ""

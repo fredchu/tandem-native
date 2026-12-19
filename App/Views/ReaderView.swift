@@ -64,11 +64,13 @@ private struct ReaderPage: View {
         .task(id: attempt) { await start() }
         .onAppear { playback.reading = item?.id }
         .onDisappear {
-            if playback.reading == item?.id { playback.reading = nil }
+            if let now = playback.reading, store.currentID(for: now) == store.currentID(for: id) { playback.reading = nil }
             guard let s = session else { return }
             session = nil
             Task { await s.close() }
         }
+        // 讀到一半換了新版：跟著改認新編號，離開時才對得上
+        .onChange(of: item?.id) { old, new in if let new, playback.reading == old { playback.reading = new } }
         .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice || failure == .noSpace { failure = nil; attempt += 1 } }
         .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
         .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }

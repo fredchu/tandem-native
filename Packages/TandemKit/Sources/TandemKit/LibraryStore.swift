@@ -500,6 +500,8 @@ public final class LibraryStore {
   public func markFinished(_ id: String) { mark(id, 1) }
   public func restart(_ id: String) { mark(id, 0) }
   private func mark(_ id: String, _ value: Double) {
+    // 正在播的先停，不然下一秒又把「讀完」改回讀到一半。
+    if value == 1, playback.owns(id) { playback.toggle() }
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) {
       items[i].progress = value
       items[i].progressAt = .now
@@ -511,7 +513,7 @@ public final class LibraryStore {
         at: Int64(Date().timeIntervalSince1970 * 1000))
     }
     // 聲音也要跟著，不然再按播放會從舊位置接，又把剛標的蓋掉。
-    if value == 0 || !playback.owns(id), let p = records[id]?.local { playback.follow(id, p) }
+    if let p = records[id]?.local { playback.follow(id, p) }
   }
 }
 extension LibraryStore {

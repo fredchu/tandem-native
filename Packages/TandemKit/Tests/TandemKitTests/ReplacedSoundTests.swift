@@ -54,6 +54,20 @@ import Testing
     await wait("從頭播") { s.playback.phase == .playing }
     #expect(fake.position == 0 && s.records["a"]?.local?.all == 0)
   }
+  // 正在播的時候標成讀完：聲音停下來，之後不可以又把它改回「讀到一半」。
+  @Test func finishingWhilePlayingIsNotUndone() async {
+    let s = await paused()
+    s.playback.toggle()
+    await wait("接著播") { s.playback.phase == .playing }
+    s.markFinished("a")
+    fake.position = 31
+    fake.heard(.tick)
+    fake.position = 45
+    fake.heard(.tick)
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(s.items.first { $0.id == "a" }?.progress == 1)
+    #expect(!s.playback.isPlaying)
+  }
   @Test func finishedPausedSoundStaysFinished() async {
     let s = await paused()
     s.markFinished("a")
