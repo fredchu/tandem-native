@@ -14,6 +14,8 @@ public final class LibraryStore {
     throw ReaderError.missing
   }
   @ObservationIgnored private var refreshing = false
+  @ObservationIgnored var put: @MainActor (String, Data) async throws -> Void = { _, _ in }
+  @ObservationIgnored var flushing = false
   @ObservationIgnored private var filling = false
   @ObservationIgnored private var monitor: NWPathMonitor?
   public private(set) var policy = StoragePolicy()
@@ -21,6 +23,7 @@ public final class LibraryStore {
   @ObservationIgnored var interruptAt: Int?
   public init(environment: TandemEnvironment) {
     env = environment
+    put = { path, body in _ = try await Transport.send(environment, path, body) }
     fetch = { try await Transport.send(environment, $0) }
   }
   private init(items: [LibraryItem], status: SyncStatus) {
@@ -110,6 +113,7 @@ public final class LibraryStore {
         })
       else { return }
       try await reconcile(entries)
+      await flush()
       await fill()
     } catch {
       isLoaded = true
@@ -391,5 +395,87 @@ extension LibraryStore {
       await cache(item.id, images: true)
     }
     await evict()
+  }
+}
+
+extension Position {
+  func samePlace(_ other: Position) -> Bool {
+    guard ch == other.ch else { return false }
+    if off != nil || other.off != nil { return off == other.off && cue == other.cue }
+    return frac == other.frac && all == other.all && sec == other.sec
+  }
+}
+
+extension LibraryStore {
+  func choose(_ id: String, _ choice: ConflictChoice) {
+    update(id) { row in
+      guard let remote = row.conflict, var p = choice == .here ? row.local : remote else { return }
+      row.baseAt = max(remote.at, row.local?.at ?? 0)
+      p.at = max(Int64(Date().timeIntervalSince1970 * 1000), (row.baseAt ?? 0) + 1)
+      row.local = p
+      row.conflict = nil
+      row.verifying = nil
+      row.dead = false
+    }
+  }
+
+  private func remote(_ path: String) async throws -> Position? {
+    let bytes = try await fetch(path)
+    if let json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any], json.isEmpty {
+      return nil
+    }
+    return try JSONDecoder().decode(Position.self, from: bytes)
+  }
+
+  func flush() async {
+    guard env?.allowsWrites == true, !flushing else { return }
+    flushing = true
+    defer { flushing = false }
+    for (id, row) in records where row.visible && !row.dead && row.conflict == nil {
+      guard let base = row.baseAt, let current = row.local else { continue }
+      let p = row.verifying ?? current
+      let path = "/api/progress/" + id
+      do {
+        if row.verifying == nil {
+          let latest = try await remote(path)
+          guard records[id]?.local == current else { continue }
+          if let latest, latest.at > base, !latest.samePlace(p) {
+            update(id) { $0.conflict = latest }
+            continue
+          }
+          if latest?.at != p.at || latest?.samePlace(p) != true {
+            try await put(path, JSONEncoder().encode(p))
+          }
+          update(id) { $0.verifying = p }
+        }
+        let history = try JSONDecoder().decode(
+          [Position].self, from: await fetch(path + "/history"))
+        let race = history.filter { $0.at > base && !$0.samePlace(p) }.max { $0.at < $1.at }
+        update(id) {
+          $0.verifying = nil
+          if let race {
+            $0.conflict = race
+          } else {
+            $0.entry.progress = p
+            $0.baseAt = $0.local == p ? nil : p.at
+          }
+        }
+      } catch let failure as HTTPFailure {
+        switch failure.code {
+        case 401, 403:
+          status.link = .unauthorized
+          return
+        case 400, 404: update(id) { $0.dead = true }
+        case 409:
+          if let other = try? await remote(path) { update(id) { $0.conflict = other } }
+        default:
+          status.link = .serverError
+          return
+        }
+      } catch {
+        status.link = error is URLError ? .offline : .serverError
+        return
+      }
+    }
   }
 }
