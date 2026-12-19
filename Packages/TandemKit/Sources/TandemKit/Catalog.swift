@@ -30,6 +30,7 @@ struct Entry: Codable, Sendable, Equatable {
   var added: Double, no: Int?, category: String?, published: PubDate?, pubSort: String?
   var audio: Audio?, bilingual: Bool?, imageBook: Bool?, simplified: Bool?, chapters: Int?
   var progress: Position?
+  var addedAt: Date { Date(timeIntervalSince1970: added / 1000) }
 }
 
 struct Record: Codable, Sendable, Equatable {
@@ -38,14 +39,16 @@ struct Record: Codable, Sendable, Equatable {
   var visible = true, pinned = false
   var local: Position?, conflict: Position?, baseAt: Int64?, verifying: Position?
   var dead = false
+  var sent: [Int64]?  // 已試著送出、還沒確認的時間戳；伺服器上看到它們就是自己送的
   var successor: String?
   var bundle: Content?, opened: Date?
+  var need: Int64?  // 這篇的圖至少要多少空間；放不下時記著，免得每次同步都重抓
   var text = LocalState.none, images = LocalState.none
   var item: LibraryItem {
     let e = entry
     var v = LibraryItem(
       id: e.id, no: e.no, kind: e.kind, title: e.title, author: e.author ?? "", source: e.source,
-      category: e.category, added: Date(timeIntervalSince1970: e.added / 1000), firstSeen: firstSeen
+      category: e.category, added: e.addedAt, firstSeen: firstSeen
     )
     v.published = e.published
     v.pubSort = e.pubSort
@@ -81,33 +84,49 @@ struct Disk: Sendable {
     }
     try migrations.migrate(queue)
   }
-  func load() throws -> [Record] {
-    try queue.read { db in
-      try Row.fetchAll(db, sql: "SELECT id,data FROM library ORDER BY rowid").compactMap { row in
-        let data: Data = row["data"]
-        let id: String = row["id"]
-        let decoder = JSONDecoder()
-        if let record = try? decoder.decode(Record.self, from: data), record.entry.id == id {
-          return record
-        }
-        // 舊格式只補缺少的欄位。保留未能復原的原始列，供下次同步重抓。
-        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-          return nil
-        }
-        let defaults: [String: Any] = [
-          "visible": true, "dead": false, "pinned": false, "images": "none", "text": "none",
-        ]
-        json.merge(defaults) { old, _ in old }
-        guard let bytes = try? JSONSerialization.data(withJSONObject: json),
-          let record = try? decoder.decode(Record.self, from: bytes), record.entry.id == id
-        else { return nil }
-        return record
+  // 一列可能帶幾十個檔名，分給各核心解碼，冷啟動才不會隨圖片數變慢。
+  func load() async throws -> [Record] {
+    let raw = try await queue.read { db in
+      try Row.fetchAll(db, sql: "SELECT id,data FROM library ORDER BY rowid").map {
+        ($0["id"] as String, $0["data"] as Data)
       }
     }
+    let size = max(1, raw.count / 16)
+    return await withTaskGroup(of: (Int, [Record]).self) { group in
+      for start in stride(from: 0, to: raw.count, by: size) {
+        group.addTask {
+          (start, raw[start..<min(start + size, raw.count)].compactMap { Self.decode($0, $1) })
+        }
+      }
+      var parts = [Int: [Record]]()
+      for await (start, rows) in group { parts[start] = rows }
+      return parts.sorted { $0.key < $1.key }.flatMap(\.value)
+    }
+  }
+  private static func decode(_ id: String, _ data: Data) -> Record? {
+    let decoder = JSONDecoder()
+    if let record = try? decoder.decode(Record.self, from: data), record.entry.id == id {
+      return record
+    }
+    // 舊格式只補缺少的欄位。保留未能復原的原始列，供下次同步重抓。
+    guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return nil
+    }
+    let defaults: [String: Any] = [
+      "visible": true, "dead": false, "pinned": false, "images": "none", "text": "none",
+    ]
+    json.merge(defaults) { old, _ in old }
+    guard let bytes = try? JSONSerialization.data(withJSONObject: json),
+      let record = try? decoder.decode(Record.self, from: bytes), record.entry.id == id
+    else { return nil }
+    return record
   }
   func save(_ rows: [Record], at: Date? = nil) throws {
     try queue.write { db in
-      let put = try db.makeStatement(sql: "INSERT OR REPLACE INTO library VALUES (?,?)")
+      // 原地更新，不換列號，重開後書櫃順序才不會變。
+      let put = try db.makeStatement(
+        sql:
+          "INSERT INTO library VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
       for row in rows {
         try put.execute(arguments: [row.entry.id, try JSONEncoder().encode(row)])
       }
@@ -129,6 +148,13 @@ struct Disk: Sendable {
 }
 
 struct HTTPFailure: Error { let code: Int }
+// 內容本身壞掉才回 true；斷線、身分、伺服器忙碌都不是內容的錯，之後要再試。
+func isBrokenContent(_ error: Error) -> Bool {
+  if let e = error as? HTTPFailure {
+    return (400..<500).contains(e.code) && ![401, 403, 408, 429].contains(e.code)
+  }
+  return error is DecodingError || error is ReaderError || (error as? URLError)?.code == .badURL
+}
 final class Transport: NSObject, URLSessionTaskDelegate {
   static let session = URLSession(
     configuration: .ephemeral, delegate: Transport(), delegateQueue: nil)

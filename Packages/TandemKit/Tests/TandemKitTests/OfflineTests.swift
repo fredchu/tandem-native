@@ -37,9 +37,11 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
       let s = make(f)
       s.interruptAt = stop
       await s.refresh()
+      await s.settle()
       let next = f.store()
       next.fetch = { _ in throw URLError(.notConnectedToInternet) }
       await next.refresh()
+      await next.settle()
       #expect(next.items.count == 2)
       for item in next.items {
         #expect((item.text == .complete) == (stop == 6))
@@ -52,6 +54,7 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
   @Test func evictionSkipsPinned() async {
     let s = make(Fixture())
     await s.refresh()
+    await s.settle()
     s.setPinned("a", true)
     s.setPolicy(.init(images: .all, limitBytes: 1))
     await s.evict()
@@ -63,17 +66,20 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
     let f = Fixture()
     let s = make(f)
     await s.refresh()
+    await s.settle()
     let file = try #require(s.records["a"]?.bundle?.url("/api/md/a", root: f.root))
     try FileManager.default.removeItem(at: file)
     let next = f.store()
     next.fetch = { _ in throw URLError(.notConnectedToInternet) }
     await next.refresh()
+    await next.settle()
     #expect(next.items.first?.text != .complete)
     #expect(next.items.last?.text == .complete)
   }
   @Test func externalImageFailureDoesNotBlockText() async {
     let s = make(Fixture())
     await s.refresh()
+    await s.settle()
     #expect(s.items.first?.text == .complete)
     #expect(s.records["a"]?.bundle?.external == 1)
   }
@@ -81,8 +87,9 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
     let f = Fixture()
     let s = make(f)
     await s.refresh()
+    await s.settle()
     s.fetch = { try content($0, "第二版") }
-    await s.cache("a", images: true)
+    await s.cache("a")
     let url = try #require(s.records["a"]?.bundle?.url("/api/md/a", root: f.root))
     #expect(try String(contentsOf: url, encoding: .utf8).contains("第二版"))
   }
@@ -96,9 +103,10 @@ private func content(_ path: String, _ body: String = "第一版") throws -> Dat
     environment: .init(
       baseURL: URL(string: "http://127.0.0.1:\(port)")!, root: f.root, allowsWrites: false))
   await s.refresh()
+  await s.settle()
   #expect(s.items.count >= 30)
   for item in s.items {
-    if item.kind == .epub && item.source != "Podcast" { await s.cache(item.id, images: false) }
+    if item.kind == .epub && item.source != "Podcast" { await s.cache(item.id) }
     #expect(s.records[item.id]?.text == .complete, "\(item.kind) \(item.id)")
   }
 }
@@ -108,6 +116,7 @@ extension OfflineTests {
     let f = Fixture()
     let s = make(f)
     await s.refresh()
+    await s.settle()
     s.update("a") {
       $0.local = Position(ch:0,off:12,frac:0.4,all:0.4,at:100)
       $0.baseAt = 0

@@ -5,19 +5,38 @@ import WebKit
 @MainActor
 final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler
 {
-  let resources: [String: URL]
-  weak var session: ReaderSession?
+  static let page = URL(string: "tandem://local/index.html")!
+  private let root: URL
+  private var content: Content
+  private var resources = [String: URL]()
   init(content: Content, root: URL) {
-    var urls = [String: URL]()
-    for path in content.files.keys {
-      if let file = content.url(path, root: root) { urls[path] = file }
-    }
+    self.content = content
+    self.root = root
+    super.init()
     for name in ["index.html", "reader.css", "reader.js"] {
-      urls["/" + name] = Bundle.module.url(
+      resources["/" + name] = Bundle.module.url(
         forResource: name, withExtension: nil, subdirectory: "Reader")
     }
-    resources = urls
+    add(content)
   }
+  // 同一版檔案補了新圖時更新對照。回傳是否真的多了東西。
+  @discardableResult func add(_ new: Content) -> Bool {
+    guard new.folder == content.folder else { return false }
+    let before = resources.count
+    content = new
+    for path in new.files.keys {
+      if let file = new.url(path, root: root) { resources[Self.key(path)] = file }
+    }
+    return resources.count > before
+  }
+  // 內文寫的網址和 WebKit 要的網址，編碼方式可能不同，一律解開再比。
+  private static func key(_ path: String) -> String { path.removingPercentEncoding ?? path }
+  func file(for url: URL) -> URL? {
+    guard url.scheme == "tandem", url.host == "local" else { return nil }
+    return resources[
+      Self.key(url.path(percentEncoded: true) + (url.query.map { "?" + $0 } ?? ""))]
+  }
+  func load(_ view: WKWebView) { view.load(URLRequest(url: Self.page)) }
   func makeView() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -25,11 +44,17 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     config.userContentController.add(self, name: "reader")
     let view = WKWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
+    #if os(iOS)
+      // 捲動的是頁面裡的內文卡，外層不捲，邊界由 ReaderStyle 的留白決定。
+      view.isOpaque = false
+      view.backgroundColor = .clear
+      view.scrollView.isScrollEnabled = false
+      view.scrollView.contentInsetAdjustmentBehavior = .never
+    #endif
     return view
   }
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-    guard let url = task.request.url, url.host == "local",
-      let file = resources[url.path(percentEncoded: true) + (url.query.map { "?" + $0 } ?? "")],
+    guard let url = task.request.url, let file = file(for: url),
       let data = try? Data(contentsOf: file, options: .mappedIfSafe)
     else {
       task.didFailWithError(URLError(.fileDoesNotExist))
@@ -50,9 +75,13 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
         ? type?.preferredMIMEType ?? "application/octet-stream" : "application/octet-stream"
     default: mime = "application/json"
     }
+    // 一定要帶狀態碼，不然頁面裡的 fetch 會當成失敗。
     task.didReceive(
-      URLResponse(
-        url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: "utf-8"))
+      HTTPURLResponse(
+        url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+        headerFields: [
+          "Content-Type": mime + "; charset=utf-8", "Content-Length": String(data.count),
+        ])!)
     task.didReceive(data)
     task.didFinish()
   }
@@ -60,16 +89,17 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
     -> WKNavigationActionPolicy
   {
-    action.request.url?.absoluteString == "tandem://local/index.html"
+    action.request.url == Self.page
       && action.targetFrame?.isMainFrame == true ? .allow : .cancel
   }
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?() }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { terminated?() }
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
   ) {
     if message.frameInfo.isMainFrame, let body = message.body as? [String: Any] { received?(body) }
   }
   var loaded: (() -> Void)?
+  var terminated: (() -> Void)?
   var received: (([String: Any]) -> Void)?
 }
