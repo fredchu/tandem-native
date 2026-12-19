@@ -598,7 +598,7 @@
       let s = LibraryStore(environment: env)
       s.fetch = { _ in throw URLError(.notConnectedToInternet) }
       await s.refresh()
-      var bad = [String](), slow = [Double]()
+      var bad = [String](), slow = [Double](), when = [(Double, String)]()
       for item in s.items {
         let start = Date()
         guard let session = try? await s.openReader(item.id) else {
@@ -611,6 +611,7 @@
         // 最多等一分鐘，分清楚是慢還是真的開不了。
         for _ in 0..<6000 where !session.isReady && session.failure == nil { try await Task.sleep(for: .milliseconds(10)) }
         slow.append(Date().timeIntervalSince(start))
+        when.append((slow.last!, "\(item.id) \(start.formatted(date: .omitted, time: .standard))"))
         guard session.isReady else {
           bad.append("\(item.id) 一直沒出來 \(String(describing: session.failure))")
           continue
@@ -621,6 +622,8 @@
         await session.close()
       }
       slow.sort()
+      for (seconds, name) in when.sorted(by: { $0.0 > $1.0 }).prefix(8) { print("示範書庫最慢 \(seconds) 秒 \(name)") }
+      print("示範書庫超過三秒的有 \(slow.filter { $0 > 3 }.count) 篇")
       print("示範書庫放大版 \(s.items.count) 項離線逐篇開，有問題 \(bad.count)；一般 \(slow[slow.count / 2]) 秒，最慢 \(slow.last!) 秒")
       #expect(s.items.count == first.items.count && s.items.count > 1200 && bad.isEmpty, "\(bad.prefix(5))")
     }
