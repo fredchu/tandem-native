@@ -1,33 +1,168 @@
 import Foundation
 import Observation
 
-// D 席接手實作；目前是骨架，只有 preview 有資料。公開簽名是交接介面，不可自行更動。
 @MainActor @Observable
 public final class LibraryStore {
-    public private(set) var items: [LibraryItem] = []
-    public private(set) var isLoaded = false
-    public private(set) var status = SyncStatus()
-
-    public init(environment: TandemEnvironment) {}
-    private init(items: [LibraryItem], status: SyncStatus) {
-        self.items = items
-        self.status = status
+  public private(set) var items: [LibraryItem] = []
+  public private(set) var isLoaded = false
+  public private(set) var status = SyncStatus()
+  @ObservationIgnored var records: [String: Record] = [:]
+  @ObservationIgnored var disk: Disk?
+  @ObservationIgnored var env: TandemEnvironment?
+  @ObservationIgnored var fetch: @Sendable (String) async throws -> Data = { _ in
+    throw ReaderError.missing
+  }
+  @ObservationIgnored private var refreshing = false
+  public init(environment: TandemEnvironment) {
+    env = environment
+    fetch = { try await Transport.send(environment, $0) }
+  }
+  private init(items: [LibraryItem], status: SyncStatus) {
+    self.items = items
+    self.status = status
+    isLoaded = true
+  }
+  public static func preview(_ items: [LibraryItem], status: SyncStatus = SyncStatus())
+    -> LibraryStore
+  {
+    LibraryStore(items: items, status: status)
+  }
+  public func start() { Task { await refresh() } }
+  public func refresh() async {
+    guard !refreshing, let env else { return }
+    refreshing = true
+    defer {
+      refreshing = false
+      status.phase = .idle
+    }
+    do {
+      if !isLoaded {
+        let (db, rows) = try await Task.detached {
+          let db = try Disk(root: env.root)
+          return (db, try db.load())
+        }.value
+        disk = db
+        status.lastSuccess = try db.read("sync")
+        publish(rows)
         isLoaded = true
+      }
+      status.phase = .library
+      let entries = try JSONDecoder().decode(Catalog.self, from: await fetch("/api/library")).items
+      status.link = .online
+      guard !entries.isEmpty, Set(entries.map(\.id)).count == entries.count,
+        entries.allSatisfy({
+          $0.id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+        })
+      else { return }
+      try await reconcile(entries)
+    } catch {
+      status.link =
+        [401, 403].contains((error as? HTTPFailure)?.code ?? 0) ? .unauthorized : .offline
     }
+  }
 
-    public func start() {}
-    public func refresh() async {}
-    public func setPinned(_ id: String, _ on: Bool) { edit(id) { $0.pinned = on } }
-    public func markFinished(_ id: String) { edit(id) { $0.progress = 1; $0.progressAt = .now } }
-    public func restart(_ id: String) { edit(id) { $0.progress = 0; $0.progressAt = .now } }
-    public func openReader(_ id: String) async throws(ReaderError) -> ReaderSession { throw .notOnDevice }
-
-    public static func preview(_ items: [LibraryItem], status: SyncStatus = SyncStatus()) -> LibraryStore {
-        LibraryStore(items: items, status: status)
+  private func reconcile(_ entries: [Entry]) async throws {
+    struct Detail: Decodable { var movedFrom: [String]? }
+    let ids = Set(entries.map(\.id))
+    let absent = Set(records.keys).subtracting(ids)
+    let baseline: Int = try disk?.read("baseline") ?? items.count
+    let paused = entries.count * 5 <= baseline * 4
+    if !paused { try disk?.queue.write { try Disk.set($0, "baseline", entries.count) } }
+    var moves = [String: [String]]()
+    if !absent.isEmpty {
+      for e in entries where records[e.id] == nil {
+        let detail = try JSONDecoder().decode(Detail.self, from: await fetch("/api/item/" + e.id))
+        moves[e.id] = detail.movedFrom?.filter(absent.contains)
+      }
     }
-
-    private func edit(_ id: String, _ change: (inout LibraryItem) -> Void) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        change(&items[i])
+    let now = Date()
+    var next = records
+    for id in absent { next[id]?.visible = false }
+    for e in entries {
+      var row =
+        records[e.id]
+        ?? Record(
+          entry: e,
+          firstSeen: status.lastSuccess == nil ? Date(timeIntervalSince1970: e.added / 1000) : now)
+      row.visible = true
+      let oldProgress = row.entry.progress
+      row.entry = e
+      if let oldProgress, oldProgress.at > (e.progress?.at ?? 0) {
+        row.entry.progress = oldProgress
+      }
+      for id in moves[e.id] ?? [] {
+        guard var old = next[id] else { continue }
+        row.pinned = row.pinned || old.pinned
+        row.firstSeen = min(row.firstSeen, old.firstSeen)
+        if let p = old.local, p.at > (row.local?.at ?? 0) {
+          row.local = p
+          row.baseAt = old.baseAt
+          row.conflict = old.conflict
+          row.dead = old.dead
+          old.local = nil
+          old.baseAt = nil
+          old.conflict = nil
+          old.dead = false
+        }
+        if row.entry.progress == nil { row.entry.progress = old.entry.progress }
+        old.pinned = false
+        next[id] = old
+      }
+      next[e.id] = row
     }
+    let rows = (entries.map(\.id) + absent).compactMap { next[$0] }
+    try disk?.save(rows, at: now)
+    publish(rows)
+    status.lastSuccess = now
+    if !paused {
+      for id in absent where records[id]?.baseAt == nil && records[id]?.pinned == false {
+        if let folder = env?.root.appendingPathComponent("content/" + id),
+          FileManager.default.fileExists(atPath: folder.path)
+        {
+          try? FileManager.default.removeItem(at: folder)
+        }
+      }
+    }
+  }
+  private func publish(_ rows: [Record]) {
+    records = Dictionary(uniqueKeysWithValues: rows.map { ($0.entry.id, $0) })
+    items = rows.filter(\.visible).map(\.item)
+    counts()
+  }
+  private func counts() {
+    status.pendingWrites = records.values.filter { $0.baseAt != nil && !$0.dead }.count
+    status.deadWrites = records.values.filter(\.dead).count
+  }
+  func update(_ id: String, _ change: (inout Record) -> Void) {
+    guard var row = records[id] else { return }
+    change(&row)
+    do { try disk?.save([row]) } catch {
+      status.link = .offline
+      return
+    }
+    records[id] = row
+    if let i = items.firstIndex(where: { $0.id == id }) { items[i] = row.item }
+    counts()
+  }
+  public func setPinned(_ id: String, _ on: Bool) {
+    if env == nil, let i = items.firstIndex(where: { $0.id == id }) { items[i].pinned = on }
+    update(id) { $0.pinned = on }
+  }
+  public func markFinished(_ id: String) { mark(id, 1) }
+  public func restart(_ id: String) { mark(id, 0) }
+  private func mark(_ id: String, _ value: Double) {
+    if env == nil, let i = items.firstIndex(where: { $0.id == id }) {
+      items[i].progress = value
+      items[i].progressAt = .now
+    }
+    update(id) { row in
+      row.baseAt = row.baseAt ?? row.entry.progress?.at ?? 0
+      row.local = Position(
+        ch: value == 0 ? 0 : max(0, row.item.chapters - 1), frac: value, all: value,
+        at: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+  }
+  public func openReader(_ id: String) async throws(ReaderError) -> ReaderSession {
+    throw .notOnDevice
+  }
 }
