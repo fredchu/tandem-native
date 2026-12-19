@@ -65,6 +65,7 @@ struct TandemNativeApp: App {
         if CommandLine.arguments.contains("-demo") {
             var status = DemoLibrary.status
             if CommandLine.arguments.contains("-phase") { status.link = .offline }
+            if CommandLine.arguments.contains("-unreadable") { status.unreadableItems = 3 }
             return .preview(DemoLibrary.items(), status: status, audio: DemoPlayback.load)
         }
         if CommandLine.arguments.contains("-empty") { return .preview([], status: SyncStatus()) }

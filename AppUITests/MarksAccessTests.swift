@@ -36,8 +36,11 @@ nonisolated final class MarksAccessTests: XCTestCase {
         sleep(1)
         web.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).press(forDuration: 1.1)
         let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == '寫備註'")).firstMatch
-        let more = app.buttons.matching(NSPredicate(format: "label CONTAINS '下一頁' OR label CONTAINS '更多' OR label == 'Forward'")).firstMatch
-        if !note.waitForExistence(timeout: 3), more.exists { more.tap() }
+        // 最大字級時選單一次只放得下「畫線」，要按它右邊的箭頭才翻到「寫備註」
+        if !note.waitForExistence(timeout: 3) {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == '畫線'")).firstMatch
+                .coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: 40, dy: 0)).tap()
+        }
         shot("menu")
         XCTAssertTrue(note.waitForExistence(timeout: 3), app.debugDescription)
         note.tap()
