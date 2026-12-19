@@ -251,14 +251,16 @@ actor Server {
     try disk.save(rows)
     try fm.removeItem(at: f.root.appendingPathComponent("content/n7/v/0"))
     try fm.removeItem(at: f.root.appendingPathComponent("content/n8/v/3"))
+    #if os(macOS)
+      await #expect(processExitsWith: .success) { [root = f.root.path as String] in
+        await opensOffline(root, count: 1539, within: 0.6)
+      }
+    #endif
     let s = f.store()
     s.fetch = { _ in throw URLError(.notConnectedToInternet) }
-    let start = Date()
     s.start()
     while !s.isLoaded { try await Task.sleep(for: .milliseconds(2)) }
-    let seconds = Date().timeIntervalSince(start)
-    print("冷啟動 1539 項、每項 25 個檔案：\(seconds) 秒")
-    #expect(s.items.count == 1539 && seconds < 0.6)
+    #expect(s.items.count == 1539)
     await s.settle()
     #expect(s.items[7].text != .complete)
     #expect(s.items[8].text == .complete && s.items[8].images == .partial)

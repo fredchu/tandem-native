@@ -293,6 +293,13 @@ import Testing
     #expect(puts == 2 && cold.items.count == 2)
   }
   @Test func cancelledBackgroundStopsQuicklyAndResumes() async {
+    #if os(macOS)
+      await #expect(processExitsWith: .success) { await ResilienceTests().stopsWhenCancelled() }
+    #else
+      await stopsWhenCancelled()
+    #endif
+  }
+  func stopsWhenCancelled() async {
     let s = r.store()
     await server.set(ids: ids(30))
     await server.set(delay: .milliseconds(100))
@@ -301,7 +308,9 @@ import Testing
     let start = Date()
     work.cancel()
     #expect(await work.value == false)
-    #expect(Date().timeIntervalSince(start) < 1)
+    let took = Date().timeIntervalSince(start)
+    print("叫停到真的停：\(took) 秒")
+    #expect(took < 1)
     #expect(s.status.link == .online)  // 時間到不是斷線
     #expect(s.items.allSatisfy { $0.text != .failed } && s.records.values.allSatisfy { $0.textRetry == nil })
     _ = await server.take()
