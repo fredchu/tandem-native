@@ -7,13 +7,15 @@ const host=document.querySelector('main')!,root=document.querySelector('article'
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
 let gone=-1  // 一打開就停在沒有本文的那一章：給一頁說明，別章照樣翻得到
-let quiet=[NaN,NaN], spot=[0,0], size=[0,0], timer=0, turn=0
+let quiet=[NaN,NaN], spot=[0,0], size=[0,0], inner=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
 const layout=typography(host,()=>book,jump,openAt,()=>loading,finished,settled,voice.cue)
 let laterStyle:any, pending=false
 function finished(){
+  // 剛翻到新的一頁：先記下讀到哪，等一下圖到了要重排時才不會回到前一頁
+  if(!loading&&measurable()&&!(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)){touched=true;currentPos()}
   if(laterStyle){const style=laterStyle;laterStyle=null;apply(style)}
   if(pending&&!loading){pending=false;restore()}
 }
@@ -51,6 +53,7 @@ function applyFlow(){
 function hush(){
   quiet=[host.scrollTop,host.scrollLeft]
   size=[host.clientWidth,host.clientHeight]
+  inner=[root.offsetWidth,root.offsetHeight]
   previous=book.frac
 }
 function place(pos:any){
@@ -314,6 +317,13 @@ new ResizeObserver(()=>{
     moved()
   }else post({position:currentPos()}) // 沒捲過，只更新畫面上的數字，不算閱讀
 }).observe(host)
+// 翻頁的上下界是照當時的排版算的。圖晚到、內文變高，就要重算，不然最後一行會被切半
+new ResizeObserver(()=>{
+  const [w,h]=[root.offsetWidth,root.offsetHeight]
+  if(loading||!measurable()||book.flow==='y'||(w===inner[0]&&h===inner[1]))return
+  inner=[w,h]
+  restore()
+}).observe(root)
 host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)},true)
 host.addEventListener('click',event=>{
   event.preventDefault()

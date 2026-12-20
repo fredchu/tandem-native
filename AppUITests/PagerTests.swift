@@ -51,7 +51,9 @@ nonisolated final class PagerTests: XCTestCase {
         let parts = visible.label.components(separatedBy: "，")
         let label = visible.label
         visible.tap()
-        XCTAssertTrue(app.navigationBars[parts[0]].waitForExistence(timeout: 3))
+        let number = app.staticTexts["reader.number"]
+        XCTAssertTrue(number.waitForExistence(timeout: 3))
+        XCTAssertEqual(number.label, parts[0])
         // 標題本身可能含逗號，所以拿閱讀畫面的完整標題回頭比對整列
         let title = app.staticTexts["reader.title"].label
         XCTAssertTrue(label.hasPrefix(parts[0] + "，" + title + "，"), "\(label) ≠ \(title)")

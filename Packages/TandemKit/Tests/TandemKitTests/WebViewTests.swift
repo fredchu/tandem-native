@@ -507,6 +507,89 @@
       await session.close()
     }
 
+    // 單欄翻頁的斷頁是在複製品上先算的。翻完後直接量正式那張卡：沒有一行被切半，底下也不平白空一塊。
+    // 圖什麼時候到：一開始就在、上下捲的時候才補到、換成翻頁之後才補到。補圖時 App 會一張一張通知內文。
+    @Test(arguments: [true, false], ["都在", "捲動時到", "翻頁時到"]) func pageNeverCutsALine(_ bars: Bool, _ when: String) async throws {
+      let pictures = (0..<40).map { "/api/img/ID-\($0).png" }
+      let html = (0..<80).map { i in
+        "<p id='p\(i)'>第\(i)段清晨的河岸有鳥兒飛過，\(String(repeating: "水面很亮，船慢慢靠岸。", count: i % 5 + 1))</p>" + (i % 2 == 0 ? "<p><img src='/api/img/a-\(i / 2).png'></p>" : "")
+      }.joined()
+      await server.set(ids: ["a"], pictures: pictures, status: when == "都在" ? [:] : ["/api/img/": 503])
+      await server.set(spoken: [], pages: ["/api/md/a": html])
+      let s = await store()
+      s.update("a") { $0.local = Position(ch: 0, frac: 0.6, all: 0.6, at: 100) }
+      let session = try await s.openReader("a")
+      var look = style("sans", pages: true)
+      (look.topInset, look.bottomInset) = (60, 58)
+      func change(_ edit: (inout ReaderStyle) -> Void) async throws {
+        edit(&look)
+        session.apply(look)
+        try await Task.sleep(for: .milliseconds(700))
+      }
+      func swipe() async throws {
+        for _ in 0..<20 {
+          _ = await js(session, "document.querySelector('main').scrollTop+=20")
+          try await Task.sleep(for: .milliseconds(16))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+      }
+      session.apply(look)
+      await show(session)
+      try await Task.sleep(for: .seconds(2))
+      func arrive() async {
+        await server.set(status: ["/api/img/a-30.png": 503])  // 留一張一直沒有的
+        await s.refresh()
+        await s.settle()
+      }
+      try await change { $0.typography.layout = "scroll" }
+      try await swipe()
+      if when == "捲動時到" { await arrive() }
+      if bars {
+        try await change { $0.bottomInset = 26 }
+        try await change { $0.topInset = 0 }
+      }
+      try await swipe()
+      if bars {
+        try await change { $0.topInset = 60 }
+        try await change { $0.bottomInset = 58 }
+      }
+      try await change { $0.typography.layout = "pages" }
+      func check(_ name: String) async {
+        let found = await js(session, """
+          const main=document.querySelector('main'),bk=main.querySelector('.bk'),r=main.getBoundingClientRect(),cs=getComputedStyle(main)
+          const top=r.top+parseFloat(cs.paddingTop),bottom=r.bottom-parseFloat(cs.paddingBottom),half=(bottom-top)/2
+          const y=bk.getBoundingClientRect().top,edge=[...bk.style.clipPath.matchAll(/ (-?[\\d.]+)px/g)].map(x=>Number(x[1])+y)
+          const boxes=[...bk.querySelectorAll('img')].map(i=>i.getBoundingClientRect()),range=document.createRange()
+          for(const p of bk.querySelectorAll('p')){range.selectNodeContents(p);if(p.textContent)boxes.push(...range.getClientRects())}
+          const at=y=>boxes.filter(b=>b.height&&b.height<=half&&b.top<y-2&&b.bottom>y+2),over=at(bottom)
+          const want=over.length?Math.min(...over.map(b=>b.top)):bottom
+          const copy=document.querySelector('.card.under .bk')
+          const bad=[...at(edge[0]),...at(edge[2])].length||Math.abs(edge[2]-want)>2
+          return bad?`底下到 ${edge[2].toFixed(0)}，該到 ${want.toFixed(0)}；正式卡高 ${bk.offsetHeight}，複製品高 ${copy?.offsetHeight}，複製品缺圖 ${[...copy?.querySelectorAll('img')??[]].filter(i=>!i.naturalWidth).length}`:''
+          """) as? String
+        #expect(found == "", "\(name)")
+      }
+      await check("剛換成翻頁")
+      for (k, x) in [370, 370, 370, 370, 20, 20].enumerated() {
+        if when == "翻頁時到" {
+          // 每翻一頁前補到幾張，人停在原頁不動
+          await server.set(status: Dictionary(uniqueKeysWithValues: (0..<40).filter { $0 % 6 > k || $0 == 30 }.map { ("/api/img/a-\($0).png", 503) }))
+          await s.refresh()
+          await s.settle()
+          await check("第 \(k) 次補圖後，圖剛到")
+          try await Task.sleep(for: .milliseconds(500))
+          await check("第 \(k) 次補圖後")
+        }
+        _ = await js(session, "document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:\(x),clientY:300,bubbles:true}))")
+        try await Task.sleep(for: .milliseconds(800))
+        await check("第 \(k) 次翻頁")
+      }
+      // 真的有補到圖才算測過。抓失敗過的不會馬上重抓，所以翻頁時只到第一批
+      let lacking = await js(session, "return [...document.querySelectorAll('main img')].filter(i=>!i.naturalWidth).length") as? Int ?? 40
+      #expect(when == "都在" ? lacking == 0 : when == "捲動時到" ? lacking == 1 : lacking < 40, "缺 \(lacking) 張")
+      await session.close()
+    }
+
     // 備好的頁面死了：通知到了就不用它；沒通知也要當場發現，不可以等到逾時。
     @Test func deadPreparedPageStillOpens() async throws {
       let s = await store()

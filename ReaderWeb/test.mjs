@@ -2,6 +2,7 @@ import {webkit} from 'playwright'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {slowBook,cuts} from './cut.mjs'
 const assets='../Packages/TandemKit/Sources/TandemKit/Reader/'
 const base='http://127.0.0.1:'+Number(process.env.PORT||18768)
 const read=name=>readFileSync(assets+name,'utf8')
@@ -693,6 +694,32 @@ test('樣式檔載不到，章照樣開得起來',async t=>{
   await p.evaluate(()=>{reader.apply({...look,fontSize:18});window.error='';return reader.jump(3,null).catch(e=>{window.error=String(e)})})
   assert.equal(await p.evaluate(()=>window.error),'')
   assert.equal(await chapter(p),3)
+})
+// 圖晚到、到了大小不同、或根本沒有：翻完直接量正式那張卡，沒有一行被切半，下一頁從被切的那行開始
+for(const kind of ['lost','pair','unknown','wide','tall'])test('圖晚到時單欄翻頁不切行：'+kind,async t=>{
+  const p=await slowBook(t,assets,{kinds:[kind],wait:700})
+  const set=v=>p.evaluate(v=>{look={...look,...v};reader.apply(look)},v)
+  const ok=async name=>assert.equal(await cuts(p),'',name)
+  await set({typography:{font:'sans',layout:'scroll'}})
+  await set({topInset:0,bottomInset:26})
+  await p.waitForTimeout(200)
+  await set({topInset:60,bottomInset:58})
+  await set({typography:{font:'sans',layout:'pages'}})
+  for(const [x,n] of [[360,7],[30,4]])for(let i=1;i<=n;i++){
+    await p.evaluate(x=>tapAt(x),x)
+    await p.waitForTimeout(330)
+    await ok((x>200?'往後':'往前')+i)
+  }
+  await p.waitForTimeout(1200)
+  await ok('圖都到了')
+  // 圖到齊後，下一頁的起點要跟正式卡當場算的一樣
+  for(let i=0;i<3;i++){
+    const next=await p.evaluate(()=>measure().next)
+    await p.evaluate(()=>tapAt(360))
+    await p.waitForTimeout(330)
+    assert.ok(Math.abs(await p.evaluate(()=>measure().scroll)-next)<2)
+    await ok('到齊後往後'+i)
+  }
 })
 // 鄰章的圖知道寬高、來得慢：滑進來那一頁要連圖都在。章首、章尾各有一張，中間也有
 for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['還沒備好就翻',360,1,true]])test('滑進來的頁不缺圖：'+name,async t=>{

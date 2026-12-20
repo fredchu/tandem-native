@@ -90,8 +90,8 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
   }
   // 停在跟正式換章同一處、同樣裁切。要在原位量，滑到畫面外就找不到行
   function put(slot:Slot,end:boolean){
-    const at=[end,host.clientWidth,host.clientHeight].join()
     const {book,root}=slot
+    const at=[end,host.clientWidth,host.clientHeight,root.offsetHeight].join()  // 圖晚到也會變高
     if([root,root.querySelector('p')||root].some(el=>getComputedStyle(el).writingMode.includes('vertical'))&&flow(true)!=='page')return false
     if(slot.at===at)return true
     book.flow='page'
@@ -125,6 +125,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     sheet.remove()
     preview.replaceChildren()
     copy=undefined
+    pairs=[]
   }
   function clear(){
     rest()
@@ -143,11 +144,30 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     host.after(preview,sheet)
     copy=new Book(b.item,preview,root,document.createElement('div'))
     copy.flow='page'
+    const twins=root.querySelectorAll('img')
+    pairs=Array.from(b.root.querySelectorAll('img'),(img,i)=>({img,twin:twins[i],look:''}))
     schedule()
+  }
+  // 複製品的圖會自己重載，跟正式卡不同時到，高度一差斷頁就錯。大小一律照正式卡上那張現在的樣子
+  let pairs:{img:HTMLImageElement,twin:HTMLImageElement,look:string}[]=[]
+  function match(){
+    let changed=false
+    const boxes=pairs.map(({img})=>img.getBoundingClientRect())
+    pairs.forEach((pair,i)=>{
+      const {img,twin}=pair,{width,height}=boxes[i],look=[width,height,img.className].join()
+      if(pair.look===look)return
+      pair.look=look
+      changed=true
+      if(twin.classList.contains('broken')&&!img.classList.contains('broken'))twin.src=twin.src  // 後來補到的圖
+      twin.className=img.className
+      Object.assign(twin.style,{boxSizing:'border-box',width:width+'px',height:height+'px',minHeight:'0',maxWidth:'none',maxHeight:'none'})
+    })
+    if(changed)cache.clear()
   }
   // 預先量好前後頁，拖動時只移卡片。留在原卡後面才能用 elementsFromPoint 找跨頁的行。
   function measure(d:number){
     const from=host.scrollTop
+    match()
     if(cache.get(d)?.from===from)return
     preview.scrollTop=from
     copy!.page(d,false)
@@ -200,7 +220,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
       prepare()
       if(!copy)return false
       moving=preview
-      if(cache.get(d)?.from!==host.scrollTop)measure(d)
+      measure(d)
       const page=cache.get(d)!
       if(preview.scrollTop!==page.to)preview.scrollTop=page.to
       if(copy.root.style.clipPath!==page.clip)copy.root.style.clipPath=page.clip
