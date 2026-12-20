@@ -68,14 +68,19 @@ export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small',
       }
       return {first:seen[0],last:seen.at(-1)}
     }
+    // 圖剛到、還沒重排的那一瞬間，量到的不是螢幕上的樣子。等排好再量
+    const body=document.querySelector('main .bk')
+    let seen=0
+    new ResizeObserver(()=>{seen=body.offsetHeight}).observe(body)
+    window.drawn=async()=>{for(let i=0;i<60&&body.offsetHeight!==seen;i++)await new Promise(done=>setTimeout(done,8))}
     await reader.start({id:'a',kind:'md',title:'慢圖',chapters:[],settings:{}},[],at,look)
   },[at,layout])
   return p
 }
 // 這一頁完整看得到的第一行和最後一行，是整章的第幾行字。圖大小變了，行的編號不變
-export const lines=p=>p.evaluate(()=>linesNow())
+export const lines=p=>p.evaluate(async()=>{await drawn();return linesNow()})
 // 量完同一刻就翻頁。分兩次做的話，中間剛好有圖到，這一頁會多排幾行，量到的最後一行就過期了
-export const linesThenTap=(p,x)=>p.evaluate(x=>{const now=linesNow();tapAt(x);return now},x)
+export const linesThenTap=(p,x)=>p.evaluate(async x=>{await drawn();const now=linesNow();tapAt(x);return now},x)
 // 等翻頁的動畫真的跑完、補的重排也做完。回答：剛才還在動嗎
 export const stopped=p=>p.evaluate(async()=>{
   const busy=!!document.querySelector('.card.next')

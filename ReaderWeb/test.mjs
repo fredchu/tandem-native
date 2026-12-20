@@ -755,6 +755,23 @@ test('記位置時內文剛變高，翻頁不重複',async t=>{
   assert.ok(await p.evaluate(()=>window.grew))
   assert.equal((await lines(p)).first-a.last,1)
 })
+// 內文剛變高或變矮、還沒重排，這一瞬間就翻頁：要從眼前看到的那一頁算起
+for(const height of ['90px','0px'])test('內文剛變成另一種高度就翻頁，不漏不重複：'+height,async t=>{
+  const p=await slowBook(t,assets,{wait:60000,kinds:['unknown']})
+  if(height==='0px')await p.evaluate(()=>{for(const i of [...document.querySelectorAll('main img')].slice(0,4))Object.assign(i.style,{width:'120px',height:'90px'})})
+  for(let i=0;i<4;i++){await p.evaluate(()=>tapAt(360));await p.waitForTimeout(700)}
+  const a=await p.evaluate(height=>{
+    const now=linesNow()
+    for(const i of [...document.querySelectorAll('main img')].slice(0,4))Object.assign(i.style,{width:'120px',height})
+    tapAt(360)
+    return {now,out:linesNow()}  // out：重排後正要滑出去的那一頁
+  },height)
+  await p.waitForTimeout(900)
+  assert.equal(a.out.first,a.now.first)
+  // 重排後第一行貼齊頂端，底下可能多擠進一行。那一行在滑出去的頁上看得到
+  assert.ok(a.out.last-a.now.last<=1&&a.out.last>=a.now.last,`重排前到 ${a.now.last}，重排後到 ${a.out.last}`)
+  assert.equal((await lines(p)).first-a.out.last,1)
+})
 // 預覽的圖自己先抓失敗：看得到的預覽不可以滑動，停下來也要接得上
 test('翻頁途中預覽的圖先失敗，字不滑動、不漏行',async t=>{
   for(const turns of [2,3,5,6]){

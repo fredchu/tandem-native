@@ -251,6 +251,8 @@ function catchUp(){
   inner=[w,h]
   regrow()
 }
+// 翻頁也要從眼前這一頁算起，不可以從還沒排好的位置算。要搶在翻頁的程式之前
+for(const type of ['click','touchmove','touchend'])document.addEventListener(type,catchUp,{capture:true,passive:true})
 function moved(){
   catchUp()
   const position=currentPos()
