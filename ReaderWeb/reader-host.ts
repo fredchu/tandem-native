@@ -179,14 +179,26 @@ function watch(){
 function keepLine(){
   const grown=line?.startContainer.isConnected?lineAt()-lineY:0
   if(Math.abs(grown)<1)return
-  lineY+=grown
+  const from=host.scrollTop
   host.scrollTop+=grown
+  lineY+=host.scrollTop-from  // 捲動只收整數，零頭留到下一張圖，不然圖一多就越差越遠
   hush()
 }
-function reload(img:HTMLImageElement){
+// 圖的大小會比整張圖早到，畫面先撐開、載完才補捲，看起來就是跳開再跳回。等的時候先定住高度
+const pinned=new WeakMap<HTMLImageElement,string>()
+function unpin(img:HTMLImageElement){
+  const height=pinned.get(img)
+  if(height==null)return
+  img.style.height=height
+  pinned.delete(img)
+}
+function reload(img:HTMLImageElement,height=img.offsetHeight){
   const src=img.src
+  if(!pinned.has(img))pinned.set(img,img.style.height)
+  img.style.height=height+'px'
   img.onload=()=>{
     img.onload=null
+    unpin(img)
     img.classList.remove('broken')
     keepLine()
   }
@@ -196,9 +208,10 @@ function reload(img:HTMLImageElement){
 }
 function refill(){
   watch()
-  for(const img of root.querySelectorAll('img')){
+  // 高度先一次量完再動手，不然每張圖都要整篇重排一次
+  for(const [img,height] of [...root.querySelectorAll('img')].map(img=>[img,img.offsetHeight] as const)){
     if(!img.src.startsWith('tandem:'))continue
-    if(img.classList.contains('broken'))reload(img)
+    if(img.classList.contains('broken'))reload(img,height)
     else if(!img.complete)late.add(img)  // 檔案到之前就送出的請求，等一下可能才報失敗
   }
 }
@@ -406,6 +419,7 @@ host.addEventListener('click',event=>{
 })
 host.addEventListener('error',e=>{
   if(!(e.target instanceof HTMLImageElement))return
+  unpin(e.target)
   e.target.classList.add('broken')
   if(late.delete(e.target))reload(e.target)
 },true)

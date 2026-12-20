@@ -2,6 +2,8 @@ import {webkit} from 'playwright'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {createServer} from 'node:http'
+import {crc32,deflateSync} from 'node:zlib'
 import {slowBook,cuts,lines,linesThenTap,stopped} from './cut.mjs'
 const assets='../Packages/TandemKit/Sources/TandemKit/Reader/'
 const base='http://127.0.0.1:'+Number(process.env.PORT||18768)
@@ -803,6 +805,51 @@ for(const [kinds,turns] of [[['unknown'],0],[['unknown'],3],[['unknown'],5],[['l
   assert.ok(await arrived()>0)
   assert.equal((await lines(p)).first,a.first)
   assert.equal(await cuts(p),'')
+})
+// 上下捲動補圖：圖的大小比整張圖早到。中間每一格畫面，眼前第一行都不可以動
+test('補圖時大小先到，第一行一格都不跳',async t=>{
+  const raw=Buffer.alloc(260*(400*3+1))
+  for(let i=0;i<raw.length;i++)raw[i]=i%1201?i*7919%251:0
+  const chunk=(type,data)=>{
+    const body=Buffer.concat([Buffer.from(type),data]),out=Buffer.alloc(body.length+8)
+    out.writeUInt32BE(data.length);body.copy(out,4);out.writeUInt32BE(crc32(body),body.length+4)
+    return out
+  }
+  const head=Buffer.alloc(13)
+  head.writeUInt32BE(400);head.writeUInt32BE(260,4);head.set([8,2],8)
+  const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',head),chunk('IDAT',deflateSync(raw,{level:0})),chunk('IEND',Buffer.alloc(0))])
+  const server=createServer((q,a)=>{
+    a.writeHead(200,{'content-type':'image/png','content-length':png.length})
+    a.write(png.subarray(0,png.length>>1))
+    setTimeout(()=>a.end(png.subarray(png.length>>1)),1500)  // WebKit 會先扣住半秒才往下送，要比它久
+  })
+  await new Promise(done=>server.listen(0,'127.0.0.1',done))
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const p=await slowBook(t,assets,{wait:10,kinds:['lost'],layout:'scroll',known:false})
+  await p.evaluate(()=>{for(const i of document.querySelectorAll('main img'))i.loading='eager'})
+  await p.waitForFunction(()=>[...document.querySelectorAll('main img')].every(i=>i.classList.contains('broken')))
+  await p.evaluate(()=>{document.querySelector('main').scrollTop=1500})
+  await p.waitForTimeout(400)
+  const got=await p.evaluate(async port=>{
+    const main=document.querySelector('main'),top=main.getBoundingClientRect().top
+    const line=[...main.querySelectorAll('p[id]')].find(e=>e.getBoundingClientRect().top>=top)
+    const images=[...main.querySelectorAll('img')],above=images.filter(i=>i.getBoundingClientRect().bottom<top)
+    // App 裡的圖是 tandem: 開頭，測試用的瀏覽器不認得，換成慢慢送的那一台
+    for(const [n,i] of images.entries())Object.defineProperty(i,'src',{get:()=>'tandem://local/'+n,set(){this.setAttribute('src',`http://127.0.0.1:${port}/${n}.png`)}})
+    const from=line.getBoundingClientRect().top,height=above[0].offsetHeight,seen=[]
+    let early=0
+    reader.images()
+    while(images.some(i=>i.classList.contains('broken'))){
+      await new Promise(requestAnimationFrame)
+      if(above.some(i=>i.naturalWidth&&i.classList.contains('broken')))early++
+      seen.push(Math.round(line.getBoundingClientRect().top-from))
+    }
+    return {above:above.length,early,height,after:above[0].offsetHeight,moves:[...new Set(seen)]}
+  },server.address().port)
+  t.diagnostic(JSON.stringify(got))
+  assert.ok(got.above>2&&got.early>5,'沒做出大小先到的情形')
+  assert.ok(got.after>got.height+100,'圖沒有換上去')
+  assert.ok(got.moves.every(y=>Math.abs(y)<=1),'第一行跳了 '+got.moves)
 })
 // 鄰章的圖知道寬高、來得慢：滑進來那一頁要連圖都在。章首、章尾各有一張，中間也有
 for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['還沒備好就翻',360,1,true]])test('滑進來的頁不缺圖：'+name,async t=>{
