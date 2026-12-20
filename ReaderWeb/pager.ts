@@ -1,6 +1,7 @@
 import {Book} from './upstream/src/reader/engine'
-import {rangeOf} from './upstream/src/reader/textindex'
+import {buildIndex,rangeOf} from './upstream/src/reader/textindex'
 import {stage,type Slot} from './stage'
+import {lead,startAt} from './lead'
 
 // 一張不接受操作的預覽卡。原卡直到翻完才捲動，取消時進度、選字與跟讀都留在原位。
 export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=>Promise<boolean>,
@@ -150,15 +151,22 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
   }
   // 複製品的圖會自己重載，跟正式卡不同時到，高度一差斷頁就錯。大小一律照正式卡上那張現在的樣子
   let pairs:{img:HTMLImageElement,twin:HTMLImageElement,look:string}[]=[]
+  const lookOf=(img:HTMLImageElement)=>{const {width,height}=img.getBoundingClientRect();return {width,height,look:[width,height,img.className].join()}}
+  const late=()=>pairs.some(({img,look})=>look!==lookOf(img).look)
+  // 滑動途中圖到了，先算好的落點已經不對。預覽卡還是使用者看到的樣子：找出它最上面那一行字或圖，正式卡就從那裡開始
+  function land(clip:string){
+    startAt(current(),lead(copy!.root,buildIndex(copy!.root),clip))
+    match()
+  }
   function match(){
     let changed=false
-    const boxes=pairs.map(({img})=>img.getBoundingClientRect())
+    const looks=pairs.map(({img})=>lookOf(img))
     pairs.forEach((pair,i)=>{
-      const {img,twin}=pair,{width,height}=boxes[i],look=[width,height,img.className].join()
+      const {img,twin}=pair,{width,height,look}=looks[i]
       if(pair.look===look)return
       pair.look=look
       changed=true
-      if(twin.classList.contains('broken')&&!img.classList.contains('broken'))twin.src=twin.src  // 後來補到的圖
+      if(twin.classList.contains('broken')&&!img.classList.contains('broken')){twin.removeAttribute('src');twin.src=img.src}  // 後來補到的圖。先拿掉，WebKit 才肯重載
       twin.className=img.className
       Object.assign(twin.style,{boxSizing:'border-box',width:width+'px',height:height+'px',minHeight:'0',maxWidth:'none',maxHeight:'none'})
     })
@@ -277,7 +285,8 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
         else {
           // 預覽已按同一版面算好斷行。收尾不再重做一次 elementsFromPoint。
           const page=cache.get(d)
-          if(page){
+          if(page&&late())land(page.clip)
+          else if(page){
             host.scrollTop=page.to
             b.root.style.clipPath=page.clip
             if(b.item.audio)b.clip() // 跟讀另需要引擎內部的可見上下界

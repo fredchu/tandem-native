@@ -266,7 +266,8 @@ public final class ReaderSession {
         late = nil
         if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
-        if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
+        if local?.add(store?.records[item.id]?.bundle ?? book.content) == true || landedEarly { images() }
+        landedEarly = false
         store?.prepareReader(after: .seconds(1.5))  // 這一篇排好了，再備下一篇的
       } catch {
         // 網頁程序被收掉也會走到這裡，那種情況會自己重來。
@@ -374,8 +375,9 @@ public final class ReaderSession {
     rest = (content.rest ?? []).union(content.lost ?? [])
     missingImages = content.missingInText + content.external
     missingChapters = content.lost?.count ?? 0
-    if local?.add(content) == true, isReady { images() }
+    if local?.add(content) == true { if isReady { images() } else { landedEarly = true } }
   }
+  private var landedEarly = false  // 頁面還在打開時就到的圖，打開後要補通知一次
   private func images() { call("reader.images()", [:]) }
 
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。

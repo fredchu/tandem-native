@@ -266,7 +266,8 @@
 /* 附的字體排第一：iPhone 沒有宋體和楷體，模擬器卻借得到 Mac 的 */
 :root { --serif:'Noto Serif TC','Songti TC',serif; --kai:'LXGW WenKai TC','Kaiti TC',serif; --fs:17px; --lh:1.85; --pad:22px; --measure:36em; -webkit-text-size-adjust:100%; }
 body { margin:0; background:var(--card); font-family:var(--sans) }
-.card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0 }
+/* 圖長高時 iOS 27 會自己捲動留住位置，26 不會。一律關掉，由 reader-host 管，不然會推兩次，還被當成使用者捲的 */
+.card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0; overflow-anchor:none }
 .bk img.broken { display:block; min-height:44px; background:var(--rule) }
 #now { position:absolute; width:4px; background:var(--red); pointer-events:none }
 #now[hidden] { display:none }
@@ -282,7 +283,8 @@ body { margin:0; background:var(--card); font-family:var(--sans) }
 .card.under.over { z-index:1; pointer-events:none }
 #note { z-index:2 }
 .deckapp[data-flow='page'] { overflow:hidden; isolation:isolate }
-.deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform }
+/* 翻頁的位置全由程式算。圖長高時瀏覽器自己補捲，會跟程式算的打架 */
+.deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform; overflow-anchor:none }
 /* 橫放大字：超過半頁高的行會被引擎當成大圖，章標題也會被截斷。 */
 @media (max-height: 340px) {
   .deckapp[data-flow='page'] .bk h1 { font-size:min(2em,20vh) }
