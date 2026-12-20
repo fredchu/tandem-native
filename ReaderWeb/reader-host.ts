@@ -244,7 +244,15 @@ async function openAt(n:number,pos:any){
   requestAnimationFrame(layout.pagesUI.prepare)
   return true
 }
+// 內文剛變高、還沒輪到重排：先排回原位再記，不然會把擠上來的那一行記成讀到的位置
+function catchUp(){
+  const [w,h]=[root.offsetWidth,root.offsetHeight]
+  if(loading||!measurable()||book.flow!=='page'||(w===inner[0]&&h===inner[1]))return
+  inner=[w,h]
+  regrow()
+}
 function moved(){
+  catchUp()
   const position=currentPos()
   mark()
   if(position)post({position,user:true})

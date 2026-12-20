@@ -168,7 +168,8 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
       changed=true
       if(twin.classList.contains('broken')&&!img.classList.contains('broken')){twin.removeAttribute('src');twin.src=img.src}  // 後來補到的圖。先拿掉，WebKit 才肯重載
       twin.className=img.className
-      Object.assign(twin.style,{boxSizing:'border-box',width:width+'px',height:height+'px',minHeight:'0',maxWidth:'none',maxHeight:'none'})
+      // display 也要定住：抓不到的圖會從行內變成自己一行，複製品自己先失敗時上面每張都矮幾點，整頁就滑掉
+      Object.assign(twin.style,{display:getComputedStyle(img).display,boxSizing:'border-box',width:width+'px',height:height+'px',minHeight:'0',maxWidth:'none',maxHeight:'none'})
     })
     if(changed)cache.clear()
   }

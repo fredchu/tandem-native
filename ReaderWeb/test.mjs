@@ -2,7 +2,7 @@ import {webkit} from 'playwright'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {slowBook,cuts,lines} from './cut.mjs'
+import {slowBook,cuts,lines,linesThenTap,stopped} from './cut.mjs'
 const assets='../Packages/TandemKit/Sources/TandemKit/Reader/'
 const base='http://127.0.0.1:'+Number(process.env.PORT||18768)
 const read=name=>readFileSync(assets+name,'utf8')
@@ -726,12 +726,52 @@ for(const kinds of [['lost'],['pair'],['unknown'],['lost','wide','pair','unknown
   for(const wait of [700,1100,1500]){
     const p=await slowBook(t,assets,{wait,kinds})
     for(let i=1;i<=7;i++){
-      const a=await lines(p)
-      await p.evaluate(()=>tapAt(360))
+      const a=await linesThenTap(p,360)
       await p.waitForTimeout(260)
+      await stopped(p)
       const b=await lines(p)
       if(a.last!=null&&b.first!=null)assert.equal(b.first-a.last,1,`圖等 ${wait}，第 ${i} 次翻頁`)
     }
+  }
+})
+// 圖讓內文變高、還沒輪到重排，記位置的計時器先響：不可以把擠上來的那行記成讀到的位置
+test('記位置時內文剛變高，翻頁不重複',async t=>{
+  const p=await slowBook(t,assets,{wait:60000,kinds:['unknown']})
+  await p.evaluate(()=>{
+    const real=window.setTimeout
+    window.setTimeout=(f,ms,...rest)=>real(ms===150?()=>{
+      if(window.grow){
+        window.grow=false
+        for(const i of [...document.querySelectorAll('main img')].slice(0,4))Object.assign(i.style,{width:'120px',height:'90px'})
+        window.grew=true
+      }
+      f()
+    }:f,ms,...rest)
+  })
+  for(let i=0;i<3;i++){await p.evaluate(()=>tapAt(360));await p.waitForTimeout(700)}
+  await p.evaluate(()=>{window.grow=true})
+  const a=await linesThenTap(p,360)
+  await p.waitForTimeout(900)
+  assert.ok(await p.evaluate(()=>window.grew))
+  assert.equal((await lines(p)).first-a.last,1)
+})
+// 預覽的圖自己先抓失敗：看得到的預覽不可以滑動，停下來也要接得上
+test('翻頁途中預覽的圖先失敗，字不滑動、不漏行',async t=>{
+  for(const turns of [2,3,5,6]){
+    const p=await slowBook(t,assets,{wait:60000,kinds:['lost']})
+    for(let i=0;i<turns;i++){await p.evaluate(()=>tapAt(360));await p.waitForTimeout(700)}
+    const a=await linesThenTap(p,360)
+    await p.waitForTimeout(40)
+    const moved=await p.evaluate(()=>{
+      const card=document.querySelector('.card.next'),last=card.querySelector('#p60'),before=last.getBoundingClientRect().top
+      for(const i of card.querySelectorAll('img'))i.classList.add('broken')
+      document.querySelector('main img').style.height='44px'
+      return Math.abs(last.getBoundingClientRect().top-before)
+    })
+    assert.ok(moved<1,`先翻 ${turns} 頁，預覽滑了 ${moved} 點`)
+    await stopped(p)
+    const b=await lines(p)
+    if(b.first!=null)assert.equal(b.first-a.last,1,`先翻 ${turns} 頁`)
   }
 })
 // 停著不動時圖才到：第一行不可以換掉，下緣要重算

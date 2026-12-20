@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs'
 // 圖：寬圖、很高的圖、小圖、同一段並排兩張、夾在字中間、沒有檔案的、不知道寬高的
 const shapes=[[1200,800],[600,1800],[120,90],[500,1500],[300,40]]
 const draw=(w,h)=>`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="teal"/></svg>`
-export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small','pair','inline','lost','unknown'],at=null,layout='pages',known=true}={}){
+export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small','pair','inline','lost','unknown'],at=null,layout='pages',known=true,count=70}={}){
   const browser=await webkit.launch()
   t.after(()=>browser.close())
   const p=await browser.newPage({viewport:{width:390,height:700}})
@@ -16,7 +16,7 @@ export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small',
     pair:()=>`<p>${img('3-'+i,shapes[3])}${img('3-'+i+'b',shapes[3])}</p>`,inline:()=>`<p>前面的字${img('4-'+i,shapes[4])}後面的字，${'水面很亮。'.repeat(9)}</p>`,
     lost:()=>`<p>${img('lost-'+i,shapes[0])}</p>`,unknown:()=>`<p>${img('2-u'+i,null)}</p>`,
   })[kind]()
-  const html=Array.from({length:70},(_,i)=>`<p id="p${i}">第${i}段清晨的河岸有鳥兒飛過，${'水面很亮，船慢慢靠岸。'.repeat(i%5+1)}</p>`+(i%2?'':one(kinds[i/2%kinds.length],i))).join('')
+  const html=Array.from({length:count},(_,i)=>`<p id="p${i}">第${i}段清晨的河岸有鳥兒飛過，${'水面很亮，船慢慢靠岸。'.repeat(i%5+1)}</p>`+(i%2?'':one(kinds[i/2%kinds.length],i))).join('')
   await p.route('http://reader.test/**',async r=>{
     const path=new URL(r.request().url()).pathname.slice(1)
     if(path.startsWith('api/md/'))return r.fulfill({json:{html,sizes}})
@@ -54,24 +54,34 @@ export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small',
         // 往後翻要從被切的那一行開始
         next:main.scrollTop+(over.length?Math.min(...over.map(b=>b[0])):bottom)-top}
     }
+    window.linesNow=()=>{
+      const m=measure(),walker=document.createTreeWalker(document.querySelector('main .bk'),NodeFilter.SHOW_TEXT),range=document.createRange(),seen=[]
+      let at=-1
+      for(let n;n=walker.nextNode();){
+        if(!n.data.trim())continue
+        range.selectNodeContents(n)
+        let last=-1e9
+        for(const c of range.getClientRects()){
+          if(c.top-last>3){at++;last=c.top}
+          if(c.top>=m.shown[0]-1.5&&c.bottom<=m.shown[1]+1.5)seen.push(at)
+        }
+      }
+      return {first:seen[0],last:seen.at(-1)}
+    }
     await reader.start({id:'a',kind:'md',title:'慢圖',chapters:[],settings:{}},[],at,look)
   },[at,layout])
   return p
 }
 // 這一頁完整看得到的第一行和最後一行，是整章的第幾行字。圖大小變了，行的編號不變
-export const lines=p=>p.evaluate(()=>{
-  const m=measure(),walker=document.createTreeWalker(document.querySelector('main .bk'),NodeFilter.SHOW_TEXT),range=document.createRange(),seen=[]
-  let at=-1
-  for(let n;n=walker.nextNode();){
-    if(!n.data.trim())continue
-    range.selectNodeContents(n)
-    let last=-1e9
-    for(const c of range.getClientRects()){
-      if(c.top-last>3){at++;last=c.top}
-      if(c.top>=m.shown[0]-1.5&&c.bottom<=m.shown[1]+1.5)seen.push(at)
-    }
-  }
-  return {first:seen[0],last:seen.at(-1)}
+export const lines=p=>p.evaluate(()=>linesNow())
+// 量完同一刻就翻頁。分兩次做的話，中間剛好有圖到，這一頁會多排幾行，量到的最後一行就過期了
+export const linesThenTap=(p,x)=>p.evaluate(x=>{const now=linesNow();tapAt(x);return now},x)
+// 等翻頁的動畫真的跑完、補的重排也做完。回答：剛才還在動嗎
+export const stopped=p=>p.evaluate(async()=>{
+  const busy=!!document.querySelector('.card.next')
+  for(let i=0;i<100&&document.querySelector('.card.next');i++)await new Promise(done=>setTimeout(done,20))
+  await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
+  return busy
 })
 // 現在這一頁哪裡不對。空字串＝沒事
 export async function cuts(p){
