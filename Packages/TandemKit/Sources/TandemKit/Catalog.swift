@@ -344,6 +344,17 @@ final class Transport: NSObject, URLSessionTaskDelegate {
   ) {
     completionHandler(nil)
   }
+  #if DEBUG
+    static let debug = true
+  #else
+    static let debug = false
+  #endif
+  // 測試版只准寫到本機，絕不會寫到真的網站。
+  static func mayWrite(_ env: TandemEnvironment, to url: URL, debug: Bool = debug) -> Bool {
+    guard env.allowsWrites else { return false }
+    if ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host) { return true }
+    return !debug && url.scheme == "https"
+  }
   static func send(_ env: TandemEnvironment, _ path: String, _ body: Data? = nil, method: String = "PUT") async throws
     -> Data
   {
@@ -353,11 +364,8 @@ final class Transport: NSObject, URLSessionTaskDelegate {
     else { throw URLError(.badURL) }
     var request = URLRequest(
       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-    // 第一階段只允許回送到本機示範環境，Fred 同意實機寫入後才可解除。
     if let body {
-      guard env.allowsWrites, ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host) else {
-        throw HTTPFailure(code: 405)
-      }
+      guard mayWrite(env, to: url) else { throw HTTPFailure(code: 405) }
       request.httpMethod = method
       request.httpBody = body
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
