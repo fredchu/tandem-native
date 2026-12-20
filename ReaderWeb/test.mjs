@@ -154,3 +154,166 @@ test('字體檔晚到，翻頁的頁數、位置和遮罩還是對的',async t=>
   await p.evaluate(style=>reader.apply(style),style(1.85))
   assert.deepEqual(await see(),settled)
 })
+
+async function paged(t){
+  const p=await page(t,read('reader.js'))
+  await p.evaluate(async()=>{
+    const html=Array.from({length:240},(_,i)=>'<p>第'+i+'段，清晨的河岸有鳥兒飛過。</p>').join('')
+    window.fetch=async()=>new Response(JSON.stringify({html}))
+    const style={theme:'day',fontSize:17,lineHeight:1.85,topInset:0,bottomInset:0,typography:{layout:'pages'}}
+    await reader.start({id:'a',kind:'md',chapters:[{chars:5000}]},[],null,style)
+    const m=document.querySelector('main')
+    window.drag=(type,x)=>m.dispatchEvent(Object.assign(new Event('touch'+type),{
+      touches:[{clientX:x,clientY:210}],changedTouches:[{clientX:x,clientY:210}]}))
+    window.next=()=>m.dispatchEvent(new MouseEvent('click',{clientX:360,clientY:250}))
+    window.resizeCard=()=>reader.apply({...style,topInset:55})
+  })
+  return p
+}
+test('單欄拖動同時露出兩頁，未過門檻放開彈回',async t=>{
+  const p=await paged(t)
+  await p.evaluate(()=>{drag('start',250);drag('move',190)})
+  await p.waitForTimeout(180)
+  const xs=await p.evaluate(()=>[...document.querySelectorAll('.card')].map(m=>Math.round(m.getBoundingClientRect().left)).sort((a,b)=>a-b))
+  await p.evaluate(()=>drag('end',190))
+  await p.waitForTimeout(350)
+  assert.equal(await p.evaluate(()=>document.querySelector('main').scrollTop),0)
+  assert.deepEqual(xs,[-60,330])
+})
+test('單欄動畫期間不重排，結束才套用工具列高度',async t=>{
+  const p=await paged(t)
+  await p.evaluate(()=>{
+    window.changes=0
+    new MutationObserver(list=>changes+=list.length).observe(document.body,{attributes:true,attributeFilter:['data-flow']})
+    next()
+    queueMicrotask(()=>{changes=0; resizeCard()})
+  })
+  await p.waitForTimeout(65)
+  const mid=await p.evaluate(()=>[changes,document.querySelector('main').clientHeight])
+  await p.waitForTimeout(350)
+  assert.equal(await p.evaluate(()=>document.querySelector('main').clientHeight),595)
+  assert.deepEqual(mid,[0,650])
+})
+test('連點三次與分開翻三次位置相同',async t=>{
+  const p=await paged(t)
+  const top=()=>p.evaluate(()=>document.querySelector('main').scrollTop)
+  await p.evaluate(()=>{next();next();next()})
+  await p.waitForTimeout(400)
+  const rapid=await top()
+  await p.evaluate(()=>reader.jump(0,null))
+  let last=0
+  for(let i=0;i<3;i++){
+    await p.evaluate(()=>next())
+    await p.waitForTimeout(350)
+    const y=await top()
+    assert.ok(y>last)
+    last=y
+  }
+  assert.equal(rapid,last)
+})
+test('連續快滑三次，短距離有速度也翻頁，取消手勢不翻',async t=>{
+  const p=await paged(t)
+  const y=()=>p.evaluate(()=>document.querySelector('main').scrollTop)
+  await p.evaluate(()=>{
+    for(let i=0;i<3;i++){drag('start',210);drag('move',190);drag('end',180)}
+  })
+  await p.waitForTimeout(400)
+  const rapid=await y()
+  await p.evaluate(()=>{drag('start',260);drag('move',50);drag('cancel',50)})
+  await p.waitForTimeout(350)
+  assert.equal(await y(),rapid)
+  await p.evaluate(()=>reader.jump(0,null))
+  await p.emulateMedia({reducedMotion:'reduce'})
+  await p.evaluate(()=>{next();next();next()})
+  assert.equal(await p.evaluate(()=>document.getAnimations().length),0)
+  assert.ok(rapid>0)
+  assert.equal(await y(),rapid)
+})
+test('單欄跨章來回，第一頁再往右仍留在原章',async t=>{
+  const p=await paged(t)
+  await p.evaluate(async()=>{
+    window.fetch=async path=>new Response(JSON.stringify({styles:[],bodyClass:'',inline:'',html:'<p>第'+path.split('/').pop()+'章</p>'}))
+    await reader.start({id:'b',kind:'epub',chapters:[{chars:3},{chars:3}]},[],null)
+  })
+  for(const [x,ch] of [[40,0],[350,1],[40,0]]){
+    await p.evaluate(x=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:x,clientY:250})),x)
+    await p.waitForTimeout(450)
+    assert.equal(await p.evaluate(()=>reader.currentPos().ch),ch)
+    assert.equal(await p.locator('main article').first().textContent(),'第'+ch+'章')
+  }
+})
+test('各頁都顯示完整行，最後一段也讀得到',async t=>{
+  const p=await paged(t)
+  const result=await p.evaluate(async()=>{
+    const m=document.querySelector('main'),a=m.querySelector('article')
+    const seen=new Set(),cut=[]
+    for(let i=0;i<30;i++){
+      const y=a.getBoundingClientRect().top
+      const edges=[...a.style.clipPath.matchAll(/ (-?[\d.]+)px/g)].map(x=>Number(x[1])+y)
+      if(edges.length!==4)throw Error(a.style.clipPath)
+      for(const para of a.querySelectorAll('p')){
+        const r=document.createRange()
+        r.selectNodeContents(para)
+        const box=r.getBoundingClientRect()
+        if(box.bottom<=edges[0]+1||box.top>=edges[2]-1)continue
+        if(box.top<edges[0]-1||box.bottom>edges[2]+1)cut.push(para.textContent)
+        seen.add(para.textContent)
+      }
+      if(m.scrollTop>=m.scrollHeight-m.clientHeight-2)break
+      next()
+      await new Promise(d=>setTimeout(d,300))
+    }
+    return [seen.size,cut]
+  })
+  assert.deepEqual(result,[240,[]])
+})
+test('拖曳時畫線跟著相鄰頁，取消後只留原本的範圍',async t=>{
+  const p=await paged(t)
+  const result=await p.evaluate(async()=>{
+    const node=document.querySelector('main p:nth-child(15)').firstChild
+    const range=document.createRange()
+    range.selectNodeContents(node)
+    getSelection().addRange(range)
+    const mark=reader.selection()
+    getSelection().removeAllRanges()
+    reader.setMarks([{...mark,id:'only'}])
+    const marks=()=>[...CSS.highlights.get('mark')].map(r=>r.toString())
+    const before=marks()
+    drag('start',280);drag('move',100)
+    const during=marks()
+    drag('cancel',100)
+    await new Promise(d=>setTimeout(d,350))
+    return [before,during,marks()]
+  })
+  assert.equal(result[0].length,1)
+  assert.deepEqual(result[1],[...result[0],...result[0]])
+  assert.deepEqual(result[2],result[0])
+})
+test('連點跨章三次，章節還在載入也不吞掉下一次',async t=>{
+  const p=await paged(t)
+  await p.evaluate(async()=>{
+    window.fetch=async path=>{
+      await new Promise(d=>setTimeout(d,50))
+      return new Response(JSON.stringify({styles:[],bodyClass:'',inline:'',html:'<p>章'+path.split('/').pop()+'</p>'}))
+    }
+    await reader.start({id:'c',kind:'epub',chapters:Array.from({length:4},()=>({title:'篇',chars:2}))},[],null)
+    next();next();next()
+  })
+  await p.waitForTimeout(1400)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),3)
+})
+test('橫放大字的章標題不可切半行',async t=>{
+  const p=await paged(t)
+  await p.setViewportSize({width:734,height:250})
+  const inside=await p.evaluate(async()=>{
+    window.fetch=async()=>new Response(JSON.stringify({html:'<h1>河岸散步 29</h1>'+'<p>清晨的河岸有鳥兒飛過。</p>'.repeat(20)}))
+    await reader.start({id:'big',kind:'md',chapters:[{chars:200}]},[],null,
+      {theme:'day',fontSize:44,lineHeight:1.85,topInset:0,bottomInset:0,typography:{layout:'pages'}})
+    const a=document.querySelector('article'),r=document.createRange()
+    r.selectNodeContents(a.querySelector('h1'))
+    const edges=[...a.style.clipPath.matchAll(/ (-?[\d.]+)px/g)].map(x=>Number(x[1])+a.getBoundingClientRect().top)
+    const box=r.getBoundingClientRect()
+    return box.top>=edges[0]-1&&box.bottom<=edges[2]+1
+  })
+  assert.ok(inside)
+})
