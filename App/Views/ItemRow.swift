@@ -89,23 +89,27 @@ extension View {
     func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0) }
     func tapeRow() -> some View { modifier(TapeRow()) }
     func tapeHeader(leading: Double = 0) -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16 + leading, bottom: 2, trailing: 16)) }
-    func tapeTitle(_ title: String) -> some View { modifier(TapeTitle(title: title)) }
+    func tapeTitle(_ title: String, subtitle: String = "") -> some View { modifier(TapeTitle(title: title, subtitle: subtitle)) }
 }
 
 // 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線
 private struct TapeTitle: ViewModifier {
-    let title: String
+    let title: String, subtitle: String
     @State private var safe = 0.0
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
+            .navigationSubtitle(safe > 0 ? "" : subtitle)
             .toolbarTitleDisplayMode(safe > 0 ? .inline : .inlineLarge)
             .toolbar(removing: safe > 0 ? .title : nil)
             .toolbar {
                 if safe > 0 {
                     ToolbarItem(placement: .topBarLeading) {
-                        Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).fixedSize()
-                            .accessibilityAddTraits(.isHeader)
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(title).font(.largeTitle.weight(.bold)).foregroundStyle(.white).accessibilityAddTraits(.isHeader)
+                            if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.8)) }
+                        }
+                            .fixedSize()
                             // 只移動繪製位置，導覽列排版用的寬度保持不變。
                             .visualEffect { [left = safe + 16] effect, geometry in
                                 effect.offset(x: left - geometry.frame(in: .global).minX)
@@ -115,6 +119,71 @@ private struct TapeTitle: ViewModifier {
                 }
             }
             .onGeometryChange(for: Double.self) { $0.safeAreaInsets.leading } action: { safe = $0 }
+            .overlay(alignment: .bottom) { UndoBar() }
+    }
+}
+
+// 「標成讀完」「從頭開始」之後，分頁列上面浮幾秒的「復原」。清單長按選單在哪一頁都一樣
+private struct UndoBar: View {
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.palette) private var palette
+    @Environment(\.isShownTab) private var shown
+    @Environment(\.scenePhase) private var phase
+
+    // 開著旁白要先滑過去才按得到，所以不自己收起來，另外給一顆關閉
+    private static var speaks: Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("-voiceOver") { return true }
+        #endif
+        return UIAccessibility.isVoiceOverRunning
+    }
+
+    var body: some View {
+        ZStack {
+            if let offer = store.undoing {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) { parts(offer) }
+                    VStack(alignment: .leading, spacing: 0) { parts(offer) }
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .glassEffect(.regular.tint(palette.tape), in: .rect(cornerRadius: 25))
+                .padding(.horizontal, 16).padding(.bottom, 12)
+                .accessibilityElement(children: .contain)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: store.undoing)
+        .onAppear { store.keepsUndo = { Self.speaks } }
+        .onChange(of: store.undoing) { _, offer in if shown, let offer { announce(offer) } }
+        .onChange(of: phase) { _, new in if new == .background { store.endUndo() } }
+    }
+
+    @ViewBuilder private func parts(_ offer: UndoOffer) -> some View {
+        Text(words(offer)).padding(.horizontal, 12).frame(minHeight: 44)
+        HStack(spacing: 0) {
+            Button { store.undoMark() } label: {
+                Label("復原", systemImage: "arrow.uturn.backward").foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
+            }
+            if Self.speaks {
+                Button { store.endUndo() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }
+                    .accessibilityLabel("不用復原")
+            }
+        }
+    }
+    private func words(_ offer: UndoOffer) -> String { offer.finished ? "已標成讀完" : "已從頭開始" }
+
+    // 選單剛收起來時旁白正要唸別的，晚一點再講才不會被蓋掉
+    private func announce(_ offer: UndoOffer) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard store.undoing == offer else { return }
+            var text = AttributedString(words(offer) + "，下方可以復原")
+            text.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(text).post()
+        }
     }
 }
 
@@ -156,8 +225,8 @@ struct ItemMenu: View {
             Divider()
         }
         Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
-        Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id) }
-        if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id) } }
+        Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id, undoable: true) }
+        if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id, undoable: true) } }
         if store.canShare(item) { Button("分享", systemImage: "square.and.arrow.up") { openShare(item.id) } }
     }
 }
@@ -383,11 +452,12 @@ struct EmptyGroup: View {
             Color.clear.overlay(alignment: .topLeading) { // 大字級時比畫面高，從上面開始放、下面切掉
             VStack(alignment: .leading, spacing: 18) {
                 Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
-                ForEach(0..<6, id: \.self) { n in
+                // 灰條的寬度照字數算，一個中文字只算半個寬，所以用數字湊到真的書名那麼長；太長的會停在右邊界
+                ForEach(Array([60, 27, 38, 60, 32, 22].enumerated()), id: \.offset) { _, long in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("TND-0000").font(.footnote)
-                        Text(n.isMultiple(of: 2) ? "正在讀取書名與文章的標題" : "正在讀取書名").font(.body.weight(.semibold))
-                        Text("2026/12/19 · 來源").font(.footnote)
+                        Text(String(repeating: "0", count: long)).font(.body.weight(.semibold))
+                        Text(String(repeating: "0", count: 28)).font(.footnote)
                     }.lineLimit(1).redacted(reason: .placeholder).foregroundStyle(palette.tapeDim).accessibilityHidden(true)
                 }
             }
@@ -399,13 +469,13 @@ struct EmptyGroup: View {
                 Label("書櫃還是空的", systemImage: "books.vertical")
             } description: {
                 Text(why)
-            } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass) }
+            } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass).controlSize(.large) }
         } else if let showAll {
             ContentUnavailableView {
                 Label("這一組還沒有存到手機的", systemImage: "iphone")
             } description: {
                 Text("現在只看手機裡的。")
-            } actions: { Button("看全部", action: showAll).buttonStyle(.glass) }
+            } actions: { Button("看全部", action: showAll).buttonStyle(.glass).controlSize(.large) }
         } else {
             ContentUnavailableView(title, systemImage: "tray", description: Text(words))
         }

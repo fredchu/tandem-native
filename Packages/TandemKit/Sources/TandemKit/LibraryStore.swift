@@ -14,6 +14,10 @@ public final class LibraryStore {
   let audioJobs = AudioJobs()
   let annotations = Annotations()
   public let sharing = Sharing()
+  public internal(set) var undoing: UndoOffer?  // 剛按的「標成讀完」「從頭開始」，還可以反悔
+  @ObservationIgnored var undoTimer: Task<Void, Never>?
+  @ObservationIgnored var undoTime = Duration.seconds(6)
+  @ObservationIgnored public var keepsUndo: @MainActor () -> Bool = { false }  // 旁白開著時不可以自己收起來
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
@@ -458,6 +462,7 @@ public final class LibraryStore {
   private func publish(_ rows: [Record]) {
     records = Dictionary(uniqueKeysWithValues: rows.map { ($0.entry.id, $0) })
     items = rows.filter(\.visible).map(display)
+    checkUndo()
     unshown = []
     counts()
   }
@@ -495,6 +500,7 @@ public final class LibraryStore {
       readers[row.entry.id]?.session?.refresh(row)
       playback.refresh(row)
     }
+    checkUndo()
     counts()
     if !later {
       show()
@@ -528,16 +534,17 @@ public final class LibraryStore {
       }
     }
   }
-  public func markFinished(_ id: String) { mark(id, 1) }
-  public func restart(_ id: String) { mark(id, 0) }
-  private func mark(_ id: String, _ value: Double) {
+  public func markFinished(_ id: String, undoable: Bool = false) { mark(id, 1, undoable) }
+  public func restart(_ id: String, undoable: Bool = false) { mark(id, 0, undoable) }
+  private func mark(_ id: String, _ value: Double, _ undoable: Bool) {
     // 正在播的先停，不然下一秒又把「讀完」改回讀到一半。
     if value == 1, playback.owns(id) { playback.toggle() }
+    let before = records[id], shown = items.first { $0.id == id }
     if env == nil, let i = items.firstIndex(where: { $0.id == id }) {
       items[i].progress = value
       items[i].progressAt = .now
     }
-    update(id) { row in
+    let saved = update(id) { row in
       row.baseAt = row.baseAt ?? row.entry.progress?.at ?? 0
       row.baseVerified = true
       row.local = Position(
@@ -546,6 +553,71 @@ public final class LibraryStore {
     }
     // 聲音也要跟著，不然再按播放會從舊位置接，又把剛標的蓋掉。
     if let p = records[id]?.local { playback.follow(id, p) }
+    if undoable, saved, shown != nil || before != nil {
+      undoing = UndoOffer(id: id, finished: value == 1, before: before, shown: shown, marked: records[id]?.local)
+      countDown()
+    }
+  }
+}
+
+/// 可以反悔的那一下。這段時間不送給伺服器，所以復原時沒有東西要追回，原本的位置也一個字都不會少。
+public struct UndoOffer: Equatable, Sendable {
+  public let id: String
+  public let finished: Bool  // 「標成讀完」；否則是「從頭開始」
+  let before: Record?, shown: LibraryItem?, marked: Position?
+}
+extension LibraryStore {
+  private func countDown() {
+    undoTimer?.cancel()
+    undoTimer = Task { [weak self] in
+      repeat {
+        guard let time = self?.undoTime else { return }
+        do { try await Task.sleep(for: time) } catch { return }
+      } while self?.keepsUndo() == true
+      self?.endUndo()
+    }
+  }
+  /// 不反悔了，現在就送。
+  public func endUndo() {
+    guard undoing != nil else { return }
+    undoing = nil
+    undoTimer?.cancel()
+    Task { await flush() }
+  }
+  public func undoMark() {
+    guard let offer = undoing else { return }
+    undoing = nil
+    if env == nil {
+      if let shown = offer.shown, let i = items.firstIndex(where: { $0.id == offer.id }) { items[i] = shown }
+      return
+    }
+    let id = currentID(for: offer.id)
+    guard let old = offer.before else { return }
+    let saved = update(id) { row in
+      row.local = old.local
+      row.baseAt = old.baseAt
+      row.baseVerified = old.baseVerified
+      row.verifying = old.verifying
+      row.sent = old.sent
+      row.sendRetry = old.sendRetry
+      row.dead = old.dead
+      // 這幾秒裡才知道別台讀到別處，照樣要問。這台本來沒有位置就不必問，用別台的。
+      if let there = row.conflict, old.local.map(there.samePlace) ?? true { row.conflict = old.conflict }
+    }
+    guard saved else {
+      undoing = offer  // 沒存進去，留著讓人再按
+      return countDown()
+    }
+    undoTimer?.cancel()
+    if let p = records[id]?.place { playback.follow(id, p) }
+    Task { await flush() }
+  }
+  private func waitsForUndo(_ id: String) -> Bool { undoing.map { currentID(for: $0.id) == id } ?? false }
+  // 位置又變了，復原會蓋掉新的，所以收起來。
+  private func checkUndo() {
+    guard let offer = undoing, env != nil, records[currentID(for: offer.id)]?.local != offer.marked else { return }
+    undoing = nil
+    undoTimer?.cancel()
   }
 }
 extension LibraryStore {
@@ -1117,7 +1189,7 @@ extension LibraryStore {
       .map(\.entry.id)
   }
   private func send(_ id: String) async -> Trouble? {
-    guard let row = records[id], row.visible, !row.dead, row.conflict == nil,
+    guard let row = records[id], row.visible, !row.dead, row.conflict == nil, !waitsForUndo(id),
       let base = row.baseAt, let current = row.local
     else { return nil }
     let p = row.verifying ?? current

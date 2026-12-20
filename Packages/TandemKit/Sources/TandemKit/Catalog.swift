@@ -104,8 +104,7 @@ struct Record: Codable, Sendable, Equatable {
     v.imageBook = e.imageBook ?? false
     v.simplified = e.simplified ?? false
     v.chapters = e.chapters ?? 1
-    let p =
-      baseAt == nil && (e.progress?.at ?? 0) > (local?.at ?? 0) ? e.progress : local ?? e.progress
+    let p = place
     v.progress = p?.all
     v.progressChapter = p?.ch
     v.progressAt = p.map { Date(timeIntervalSince1970: Double($0.at) / 1000) }
@@ -119,6 +118,9 @@ struct Record: Codable, Sendable, Equatable {
 }
 
 extension Record {
+  var place: Position? {
+    baseAt == nil && (entry.progress?.at ?? 0) > (local?.at ?? 0) ? entry.progress : local ?? entry.progress
+  }
   // 這台已經知道伺服器到哪個時間為止。比這晚、位置又不同的，是別台讀的，要先問。
   // seen：畫面開始時（或後來真的移過去時）看到的遠端時間。還沒有本機進度時只能靠它。
   func known(_ seen: Int64?) -> Int64 {

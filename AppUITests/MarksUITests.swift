@@ -65,6 +65,7 @@ nonisolated final class MarksUITests: XCTestCase {
         edit.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.08)).tap()
         XCTAssertTrue(app.buttons["擦掉畫線"].waitForExistence(timeout: 4))
         app.buttons["擦掉畫線"].tap()
+        app.alerts.buttons["擦掉畫線和備註"].tap() // 有備註會先問
         XCTAssertTrue(named("還沒有畫線").waitForExistence(timeout: 3))
     }
     // 深色時兩個格子要跟著主題走，不可以是系統的灰
