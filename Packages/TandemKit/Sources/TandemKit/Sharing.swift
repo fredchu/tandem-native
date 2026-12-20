@@ -75,10 +75,24 @@ public enum ShareNotice: Sendable {
     var code: String?  // 開著也沒關係的那個網址
     var wanted = false  // 使用者按了建立，開出來就是要的
     var marks = false, notes = false, s2t = false
+    var quiet: Bool?  // 看起來做完了，不用再提醒，但帳要留到時間到
+    var limit: Limit?  // 使用者最後按的；背景跟著改簡轉繁不算按
+    var before: Before?  // 最早那個還沒有回音的動作送出之前
     func matches(_ s: ArticleShare) -> Bool { s.marks == marks && s.notes == notes && s.s2t == s2t }
-    // 沒有人要的網址。隔了很久才開的，是別台刻意開的，不可以收。
+    // 沒有人要的網址。隔了很久才開的，是別台刻意開的，不可以收；原本就開著的也不是它開的。
     func isStray(_ s: ArticleShare) -> Bool {
-      !wanted && s.code != code && (s.created ?? 0) / 1000 <= until.timeIntervalSince1970 + 600
+      !wanted && s.code != code && before?.had(s) != true && (s.created ?? 0) / 1000 <= until.timeIntervalSince1970 + 600
+    }
+  }
+  struct Limit: Codable {
+    let marks: Bool, notes: Bool
+    func isExceeded(by s: ArticleShare) -> Bool { s.marks && !marks || s.notes && !notes }
+  }
+  struct Before: Codable {
+    let at: Date, codes: Set<String>
+    // 手機和伺服器的時鐘可能差一點，留十秒。
+    func had(_ s: ArticleShare) -> Bool {
+      codes.contains(s.code) || s.created.map { $0 / 1000 < at.timeIntervalSince1970 - 10 } ?? false
     }
   }
   static let patience: TimeInterval = 120
@@ -207,18 +221,15 @@ extension LibraryStore {
     return sharing.late.keys.first { currentID(for: $0) == now }
   }
   // code 是要改的那個網址；nil＝使用者按了建立。送出之前就先記下，App 中途被關掉也查得到。
-  private func put(_ id: String, _ code: String?, marks: Bool, notes: Bool) async throws -> ArticleShare {
+  private func put(_ id: String, _ code: String?, marks: Bool, notes: Bool, pressed: Bool = true) async throws -> ArticleShare {
     let key = lateKey(id) ?? currentID(for: id), before = sharing.late[key], s2t = s2t(for: id)
     sharing.late[key] = .init(
       count: (before?.count ?? 0) + 1, until: .now + Sharing.patience, code: code, wanted: code == nil,
-      marks: marks, notes: marks && notes, s2t: s2t)
+      marks: marks, notes: marks && notes, s2t: s2t,
+      limit: pressed ? .init(marks: marks, notes: marks && notes) : before?.limit, before: before?.before ?? openNow(id))
     saveShares()
-    // 帶了代號，伺服器就只改那一個，對不上回 409，不會新建。舊版伺服器不認得，會照樣新建，所以收回那一套還要留著。
-    struct Body: Encodable { let marks, notes, s2t: Bool, code: String? }
     do {
-      let body = Body(marks: marks, notes: marks && notes, s2t: s2t, code: code)
-      let data = try await send("/api/share/" + currentID(for: id), JSONEncoder().encode(body), "PUT")
-      let new = try JSONDecoder().decode(ArticleShare.self, from: data)
+      let new = try await write(id, code, marks: marks, notes: marks && notes, s2t: s2t)
       landed(key, code ?? new.code)
       return new
     } catch {
@@ -230,12 +241,42 @@ extension LibraryStore {
       throw error
     }
   }
+  // 帶了代號，伺服器就只改那一個，對不上回 409，不會新建。舊版伺服器不認得，會照樣新建，所以收回那一套還要留著。
+  private func write(_ id: String, _ code: String?, marks: Bool, notes: Bool, s2t: Bool) async throws -> ArticleShare {
+    struct Body: Encodable { let marks, notes, s2t: Bool, code: String? }
+    let body = Body(marks: marks, notes: notes, s2t: s2t, code: code)
+    let data = try await send("/api/share/" + currentID(for: id), JSONEncoder().encode(body), "PUT")
+    return try JSONDecoder().decode(ArticleShare.self, from: data)
+  }
+  private func openNow(_ id: String) -> Sharing.Before {
+    let now = currentID(for: id)
+    return .init(at: .now, codes: Set(sharing.shares.filter { $0.item.map(currentID) == now }.map(\.code)))
+  }
+  // 遲到的動作把使用者拿掉的畫線或備註又打開了：改回最後按的。只往不公開的方向改，其他照伺服器現在的樣子。
+  private func narrow(_ id: String, _ found: ArticleShare, _ limit: Sharing.Limit) async throws {
+    let before = openNow(id)
+    sharing.late[id]?.until = .now + Sharing.patience  // 這一次也可能沒有回音，多盯一陣子
+    saveShares()
+    let new = try await write(
+      id, found.code, marks: found.marks && limit.marks, notes: found.notes && limit.notes, s2t: found.s2t)
+    remember(id, new)
+    if new.code != found.code, !before.had(new) { try await takeBack(id, new) }
+  }
+  // 伺服器現在的樣子跟最後那個動作一樣。可能是它做完了，也可能是別的動作做的，所以帳留著。
+  private func seen(_ id: String, _ code: String) {
+    guard let key = lateKey(id) else { return }
+    sharing.late[key]?.code = code
+    sharing.late[key]?.wanted = false
+    sharing.late[key]?.quiet = true
+    saveShares()
+  }
   // 有一個動作確定做完了。更早的可能還在路上，帳要留著。
   private func landed(_ id: String, _ code: String) {
     guard let key = lateKey(id), var late = sharing.late[key] else { return }
     late.count -= 1
     late.code = code
     late.wanted = false
+    late.quiet = true
     sharing.late[key] = late.count > 0 ? late : nil
     saveShares()
   }
@@ -248,7 +289,7 @@ extension LibraryStore {
       if before == sharing.edition {
         remember(id, found)
         if let found, let late = lateKey(id).flatMap({ sharing.late[$0] }) {
-          if late.isStray(found) { Task { await settleShares() } } else if late.matches(found) { landed(id, found.code) }
+          if late.isStray(found) { Task { await settleShares() } } else if late.matches(found) { seen(id, found.code) }
         }
       }
       return share(for: id)
@@ -295,7 +336,7 @@ extension LibraryStore {
         let mine = lateKey(id).flatMap { sharing.late[$0] }
         remember(id, there)
         if let mine, mine.wanted, mine.matches(there) {  // 上次按的其實成功了
-          landed(id, there.code)
+          seen(id, there.code)
           if there.marks == marks, there.notes == (marks && notes) { return }
         } else if let key = lateKey(id) {
           sharing.late[key]?.code = there.code
@@ -311,7 +352,7 @@ extension LibraryStore {
         remember(id, now)
         // 現在沒有，不等於沒送到：可能晚一點才做。
         guard let now, let late = lateKey(id).flatMap({ sharing.late[$0] }), late.matches(now) else { throw ShareTrouble.unsure }
-        landed(id, now.code)
+        seen(id, now.code)
       }
     }
   }
@@ -338,10 +379,12 @@ extension LibraryStore {
     sharing.asked[currentID(for: id)] = new.code
     return .another
   }
-  private func replace(_ id: String, _ code: String, marks: Bool, notes: Bool) async throws {
+  private func replace(_ id: String, _ code: String, marks: Bool, notes: Bool, pressed: Bool = true) async throws {
+    let before = openNow(id)
     do {
-      let new = try await put(id, code, marks: marks, notes: notes)
+      let new = try await put(id, code, marks: marks, notes: notes, pressed: pressed)
       remember(id, new)
+      if before.had(new), new.code != code { throw ShareTrouble.changed }
       if new.code != code { try await takeBack(id, new) }
     } catch let e as HTTPFailure where e.code == 409 {
       throw try await whyNot(id, code)
@@ -351,7 +394,8 @@ extension LibraryStore {
       remember(id, now)
       guard let now, let late = lateKey(id).flatMap({ sharing.late[$0] }) else { throw ShareTrouble.unsure }
       let done = late.matches(now)
-      if done { landed(id, code) }
+      if done { seen(id, code) }
+      if before.had(now), now.code != code { throw ShareTrouble.changed }
       if now.code != code { try await takeBack(id, now) }
       if !done { throw ShareTrouble.unsure }
     }
@@ -425,7 +469,7 @@ extension LibraryStore {
     if let now, sharing.revoke.contains(now.code) { return .leftOpen }
     if sharing.tookBack.contains(currentID(for: id)) { return .tookBack }
     guard !sharing.busy, let late = lateKey(id).flatMap({ sharing.late[$0] }) else { return nil }
-    return now != nil ? .changing : late.wanted ? .creating : .reopening
+    return now != nil ? (late.quiet == true ? nil : .changing) : late.wanted ? .creating : .reopening
   }
   /// 設定清單用：任何一篇有要講的。
   public var sharesNotice: ShareNotice? {
@@ -448,6 +492,7 @@ extension LibraryStore {
         if self.sharing.late.isEmpty, self.sharing.revoke.isEmpty { break }
       }
       self?.sharing.watch = nil
+      if self?.sharing.late.values.contains(where: { $0.until > .now }) == true { self?.watchShares() }  // 中途延長過
     }
   }
   func settleShares() async {
@@ -466,8 +511,17 @@ extension LibraryStore {
         continue  // 不確定是不是那個遲到的動作開的，所以繼續盯到時間到
       }
       remember(id, found)
+      // 最後按的還沒有回音時先等，它可能正要做；時間到了還是比較公開，才動手。
+      if let found, let limit = late.limit, late.wanted || found.code == late.code, limit.isExceeded(by: found),
+        late.quiet == true || start >= late.until
+      {
+        do { try await alone { try await narrow(id, found, limit) } } catch {
+          if error == .tookBack { sharing.tookBack.insert(currentID(for: id)) }
+        }
+        continue
+      }
       if let found {
-        if late.matches(found) { landed(id, found.code); continue }
+        if late.matches(found) { seen(id, found.code) }
         sharing.late[id]?.code = found.code
         sharing.late[id]?.wanted = false
       }
@@ -487,13 +541,13 @@ extension LibraryStore {
         try await alone {
           let there = try await ask(id)
           remember(id, there)
-          if let there, there.s2t != value { try await replace(id, there.code, marks: there.marks, notes: there.notes) }
+          if let there, there.s2t != value { try await replace(id, there.code, marks: there.marks, notes: there.notes, pressed: false) }
         }
       } catch {
         if error == .tookBack { sharing.tookBack.insert(currentID(for: id)) }
         guard [.changed, .another, .missing, .tookBack].contains(error) else { return }
       }
-      if s2t(for: id) == value, lateKey(id) == nil, share(for: id).map({ $0.s2t == value }) ?? true { followed(id) }
+      if s2t(for: id) == value, lateKey(id).map({ sharing.late[$0]?.quiet == true }) ?? true, share(for: id).map({ $0.s2t == value }) ?? true { followed(id) }
     }
   }
 }

@@ -33,7 +33,7 @@ import Testing
   func open(_ id: String, marks: Bool = true, notes: Bool = true, s2t: Bool = false) -> String {
     made += 1
     let code = "code\(made)"
-    rows.insert(["code": code, "item": id, "marks": marks, "notes": notes, "s2t": s2t, "url": "https://share.example/s/\(code)", "created": made], at: 0)
+    rows.insert(["code": code, "item": id, "marks": marks, "notes": notes, "s2t": s2t, "url": "https://share.example/s/\(code)", "created": Date.now.timeIntervalSince1970 * 1000], at: 0)
     return code
   }
   func find(_ id: String) -> Int? { rows.firstIndex { now($0["item"] as! String) == now(id) } }
@@ -267,6 +267,116 @@ import Testing
     _ = server.open("1")
     await s.settleShares()
     #expect(server.rows.isEmpty && s.share(for: "1") == nil && s.shareNotice("1") == .tookBack)
+  }
+  // 第一次建立沒回音，第二次成功，確認過之後停掉，第一次那個才到：還是要關掉
+  @Test(arguments: [false, true]) func firstLateCreateAfterConfirmedStopIsClosed(_ opensPage: Bool) async throws {
+    let s = await store()
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) { try await s.createShare("1", marks: true, notes: true) }
+    server.refused = nil
+    try await s.createShare("1", marks: true, notes: true)
+    if opensPage { try await s.checkShare("1") } else { await s.settleShares() }
+    #expect(s.shareNotice("1") == nil)
+    try await s.stopShare(try #require(s.share(for: "1")))
+    _ = server.open("1")
+    await s.settleShares()
+    #expect(server.rows.isEmpty && s.share(for: "1") == nil && s.shareNotice("1") == .tookBack)
+  }
+  // 沒回音的建立還在路上，別台剛好用同樣設定開了一個：看起來像做完了，其實還沒
+  @Test func lookalikeShareDoesNotSettleALateCreate() async throws {
+    let s = await store()
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) { try await s.createShare("1", marks: true, notes: true) }
+    server.refused = nil
+    _ = server.open("1")
+    await s.settleShares()
+    try await s.stopShare(try #require(s.share(for: "1")))
+    _ = server.open("1")
+    await s.settleShares()
+    #expect(server.rows.isEmpty && s.shareNotice("1") == .tookBack)
+  }
+  // 先按帶備註、沒回音，再按不帶、成功。第一次那個才到，備註又打開：改回使用者最後按的。重開 App 也一樣
+  @Test(arguments: [false, true], [false, true]) func lateActionDoesNotBringNotesBack(_ creates: Bool, _ restarts: Bool) async throws {
+    server.knowsCode = true
+    if !creates { _ = server.open("1", notes: false) }
+    var s = await store()
+    let old = s.share(for: "1")
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) {
+      if let old { try await s.changeShare("1", old, marks: true, notes: true) } else { try await s.createShare("1", marks: true, notes: true) }
+    }
+    server.refused = nil
+    if let old { try await s.changeShare("1", old, marks: true, notes: false) } else { try await s.createShare("1", marks: true, notes: false) }
+    s.sharing.watch?.cancel()
+    server.rows[0]["notes"] = true
+    if restarts { s = await store() } else { await s.settleShares() }
+    #expect(server.rows.count == 1 && server.rows[0]["notes"] as? Bool == false && server.rows[0]["marks"] as? Bool == true)
+    #expect(s.share(for: "1")?.notes == false)
+    // 別台改得更少：不動它，也不把畫線加回去
+    server.rows[0]["marks"] = false
+    let sent = server.log.count
+    await s.settleShares()
+    #expect(server.log.count == sent && s.share(for: "1")?.marks == false)
+  }
+  // 只收超過的那一項，另一項照伺服器現在的樣子
+  @Test func narrowingNeverOpensTheOther() async throws {
+    _ = server.open("1")
+    let s = await store()
+    let share = try #require(s.share(for: "1"))
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) { try await s.changeShare("1", share, marks: true, notes: false) }
+    server.refused = nil
+    try await s.changeShare("1", share, marks: false, notes: false)
+    s.sharing.late["1"]?.limit = .init(marks: false, notes: true)
+    server.rows[0]["marks"] = true
+    server.rows[0]["notes"] = false
+    await s.settleShares()
+    #expect(server.rows[0]["marks"] as? Bool == false && server.rows[0]["notes"] as? Bool == false)
+  }
+  // 最後按的自己也沒回音：先等它。時間到了還是比較公開，才改回來
+  @Test func unansweredPressIsWaitedForFirst() async throws {
+    _ = server.open("1")
+    let s = await store()
+    let share = try #require(s.share(for: "1"))
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) { try await s.changeShare("1", share, marks: true, notes: false) }
+    server.refused = nil
+    let sent = server.log.count
+    await s.settleShares()
+    #expect(server.log.count == sent)
+    s.sharing.late["1"]?.until = .now
+    await s.settleShares()
+    #expect(server.rows[0]["notes"] as? Bool == false && server.rows.count == 1)
+  }
+  // 背景跟著改簡轉繁不算使用者按的：別台之後刻意打開備註，不可以改回去
+  @Test func followingIsNotAPress() async throws {
+    _ = server.open("1", notes: false)
+    let s = await store()
+    server.refused = URLError(.timedOut)
+    try s.setS2T(true, for: "1")
+    await s.flush()
+    for _ in 0..<200 where s.sharing.late.isEmpty || s.sharing.busy { try await Task.sleep(for: .milliseconds(5)) }
+    s.sharing.watch?.cancel()
+    server.refused = nil
+    server.rows[0]["notes"] = true
+    s.sharing.late["1"]?.until = .now
+    await s.settleShares()
+    #expect(server.rows[0]["notes"] as? Bool == true)
+  }
+  // 同一篇兩個網址，改設定沒回音後停掉較新的：較舊的早就開著，不可以跟著關。不管這台先前知不知道它
+  @Test(arguments: [false, true]) func olderAddressSurvivesAStop(_ known: Bool) async throws {
+    _ = server.open("1")
+    if !known { server.rows[0]["created"] = (Date.now.timeIntervalSince1970 - 60) * 1000 }
+    _ = server.open("1")
+    let s = await store()
+    if !known { s.sharing.shares.removeAll { $0.code == "code1" } }
+    let newer = try #require(s.share(for: "1"))
+    server.refused = URLError(.timedOut)
+    await fails(.unsure) { try await s.changeShare("1", newer, marks: true, notes: false) }
+    server.refused = nil
+    try await s.stopShare(newer)
+    await s.settleShares()
+    #expect(server.rows.map { $0["code"] as? String } == ["code1"] && s.share(for: "1")?.code == "code1")
   }
   // 隔很久才在別台刻意開的，不可以當成遲到的請求收掉
   @Test func aMuchLaterShareIsLeftAlone() async throws {
