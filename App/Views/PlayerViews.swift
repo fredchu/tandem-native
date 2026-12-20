@@ -51,23 +51,23 @@ private struct MiniPlayer: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @Environment(\.palette) private var palette
     @Environment(\.openPlayer) private var openPlayer
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         if let item = store.items.first(where: { $0.id == playback.itemID }) {
             HStack(spacing: 12) {
-                Button { openPlayer(.mini) } label: {
-                    HStack(spacing: 10) {
-                        if playback.problem == nil { Reel(fill: playback.fraction, size: 28) } else { StateMark(kind: .error).frame(width: 28) }
-                        Text(playback.problem.map { Playback.brief($0, store.status.link) } ?? item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Spacer(minLength: 0)
+                Group {
+                    if size.isAccessibilitySize {
+                        Menu { MiniActions(id: item.id).labelStyle(.titleAndIcon) } label: { title(item) } primaryAction: { openPlayer(.mini) }.menuOrder(.fixed)
+                    } else {
+                        Button { openPlayer(.mini) } label: { title(item) }
                     }
-                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(["正在聽", item.title, playback.problem.map { Playback.brief($0, store.status.link) }].compactMap(\.self).joined(separator: "，")).accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
-                PlayPause().font(.title3)
+                PlayPause().font(.title3).enlarges(playback.isPlaying ? "暫停" : "播放", playback.isPlaying ? "pause.fill" : "play.fill")
                 if placement != .inline {
-                    Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3)
+                    Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3).enlarges("快轉 30 秒", "goforward.30")
                 }
             }
             .labelStyle(.iconOnly)
@@ -77,14 +77,38 @@ private struct MiniPlayer: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.tape) // 底下捲過白色書卡時玻璃會變淺，白字要墊深才讀得到
             .dynamicTypeSize(...DynamicTypeSize.accessibility1) // 系統給的高度固定，再大會切掉
-            .contextMenu {
-                Button("看全文", systemImage: "doc.text") { playback.fullText = item.id }
-                RatePicker().pickerStyle(.menu)
-                SleepMenu()
-                Button("停止播放", systemImage: "stop.fill", role: .destructive) { playback.stop() }
-            }
+            .modifier(HoldMenu(id: item.id, on: !size.isAccessibilitySize))
             .matchedTransitionSource(id: Playback.Origin.mini, in: space)
         }
+    }
+
+    private func title(_ item: LibraryItem) -> some View {
+        HStack(spacing: 10) {
+            if playback.problem == nil { Reel(fill: playback.fraction, size: 28) } else { StateMark(kind: .error).frame(width: 28) }
+            Text(playback.problem.map { Playback.brief($0, store.status.link) } ?? item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
+}
+
+// 平常按住整條都打開選單。大字級不能掛：這一條上只要有它，暫停與快轉就不會放大，所以選單改放在標題那顆鍵
+private struct HoldMenu: ViewModifier {
+    let id: String
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.contextMenu { MiniActions(id: id) } } else { content }
+    }
+}
+
+private struct MiniActions: View {
+    let id: String
+    @Environment(Playback.self) private var playback
+    var body: some View {
+        Button("看全文", systemImage: "doc.text") { playback.fullText = id }
+        RatePicker().pickerStyle(.menu)
+        SleepMenu()
+        Button("停止播放", systemImage: "stop.fill", role: .destructive) { playback.stop() }
     }
 }
 

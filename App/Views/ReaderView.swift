@@ -384,9 +384,9 @@ enum ReaderLook {
     static let leaveOpacity = 0.65 // 離開全螢幕的小圖示。再淡，圖示對底的對比在牛皮紙不到 3
 }
 
-private extension View {
+extension View {
     // 系統字級調到很大時，按住圖示會在畫面中間放大顯示，鍵本身不用變大
-    func enlarges(_ name: String, _ icon: String) -> some View { accessibilityShowsLargeContentViewer { Label(name, systemImage: icon) } }
+    func enlarges(_ name: String, _ icon: String) -> some View { accessibilityShowsLargeContentViewer { Label(name, systemImage: icon).labelStyle(.titleAndIcon) } }
 }
 
 // 章次、百分比、還要多久，底下一條細進度
