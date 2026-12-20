@@ -1,4 +1,5 @@
 import {pager} from './pager'
+import {topOff} from './lead'
 import {getS2T,type Book} from './upstream/src/reader/engine'
 
 export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<boolean>,
@@ -24,7 +25,7 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
     // 正在換章就等它開好，不然會把人拉回原來那章
     while(loading()&&host.isConnected&&mine===sequence)await new Promise(done=>setTimeout(done,30))
     if(current()!==book||mine!==sequence)return
-    const {off}=book.topPos()
+    const off=topOff(book)
     book.s2t=converter
     await openAt(book.ch,{ch:book.ch,off})
   }
