@@ -805,6 +805,93 @@ for(const height of ['90px','0px'])test('內文剛變成另一種高度就翻頁
   assert.ok(a.out.last-a.now.last<=1&&a.out.last>=a.now.last,`重排前到 ${a.now.last}，重排後到 ${a.out.last}`)
   assert.equal((await lines(p)).first-a.out.last,1)
 })
+// 這一頁最上面的東西：第幾行字，或哪張圖。有些頁的第一行是上一段的尾巴，只有幾個字，中間是空的
+const heads=[['直放',390,700,17],['橫放大字',750,390,44]]
+for(const [name,width,height,fontSize] of heads)for(const kinds of [['lost'],['wide','small']])test(`開關下面那排，每一頁的最上面都不換：${name}，${kinds}`,async t=>{
+  const p=await slowBook(t,assets,{wait:0,kinds,count:90})
+  await p.setViewportSize({width,height})
+  const set=bottomInset=>p.evaluate(v=>reader.apply({...look,...v}),{bottomInset,fontSize})
+  const head=async()=>{
+    await p.waitForTimeout(250)
+    return p.evaluate(()=>{
+      const {shown:[top,bottom]}=measure(),line=linesNow().first
+      const image=[...document.querySelectorAll('main img')].find(i=>{const r=i.getBoundingClientRect();return r.height&&r.top>=top-1.5&&r.top<bottom})
+      const walker=document.createTreeWalker(document.querySelector('main .bk'),NodeFilter.SHOW_TEXT),range=document.createRange()
+      let text=Infinity
+      for(let n;n=walker.nextNode();)if(n.data.trim()){range.selectNodeContents(n);for(const c of range.getClientRects())if(c.top>=top-1.5)text=Math.min(text,c.top)}
+      return image&&image.getBoundingClientRect().top<text?image.getAttribute('src'):line
+    })
+  }
+  await set(58)
+  await p.waitForTimeout(500)
+  const bad=[]
+  let pages=0
+  for(;pages<25;pages++){
+    await p.evaluate(()=>tapAt(innerWidth*.9))
+    await p.waitForTimeout(500)
+    if(await p.evaluate(()=>{const m=document.querySelector('main');return m.scrollTop>m.scrollHeight-m.clientHeight*2.5}))break
+    const at=await head()
+    await set(26)
+    const open=await head()
+    await set(58)
+    const back=await head()
+    if(open!==at||back!==at)bad.push(`第 ${pages} 頁 ${at} → ${open} → ${back}`)
+  }
+  assert.ok(pages>=8,'只翻了 '+pages+' 頁')
+  assert.deepEqual(bad,[])
+})
+// 記下的位置就是這一頁的第一行：關掉重開、切換簡轉繁，都不可以少掉上一段的尾巴
+for(const [name,width,height,fontSize] of heads)test('第一行是上一段的尾巴，關掉重開與切換簡轉繁都還在：'+name,async t=>{
+  const p=await slowBook(t,assets,{wait:0,kinds:['lost'],count:90})
+  await p.setViewportSize({width,height})
+  await p.evaluate(fontSize=>{look.fontSize=fontSize;reader.apply(look)},fontSize)
+  await p.waitForTimeout(500)
+  const bad=[]
+  let tails=0
+  for(let i=0;i<25;i++){
+    await p.evaluate(()=>tapAt(innerWidth*.9))
+    await p.waitForTimeout(500)
+    const [at,tail,pos]=await p.evaluate(()=>{
+      const at=linesNow().first,top=measure().shown[0],range=document.createRange()
+      const tail=[...document.querySelectorAll('main p')].some(e=>{range.selectNodeContents(e);const r=[...range.getClientRects()].filter(r=>r.height);return r.length>1&&Math.abs(r.at(-1).top-top)<30&&r.at(-1).width<innerWidth*.4})
+      return [at,tail,reader.currentPos()]
+    })
+    if(!tail)continue
+    tails++
+    await p.evaluate(()=>reader.convert(false))
+    await p.waitForTimeout(250)
+    const same=(await lines(p)).first
+    await p.evaluate(pos=>reader.start({id:'a',kind:'md',title:'慢圖',chapters:[],settings:{}},[],pos,look),pos)
+    await p.waitForTimeout(250)
+    const again=(await lines(p)).first
+    if(same!==at||again!==at)bad.push(`第 ${i} 頁 ${at} → ${same} → ${again}`)
+  }
+  assert.ok(tails>=2,'只遇到 '+tails+' 次')
+  assert.deepEqual(bad,[])
+})
+test('捲動改成翻頁、換字級之後再開關下面那排：不切行，也不回到舊的位置',async t=>{
+  const p=await slowBook(t,assets,{wait:0,kinds:['lost'],count:90})
+  const set=(v,typography={})=>p.evaluate(([v,typography])=>{Object.assign(look,v);look.typography={...look.typography,...typography};reader.apply(look)},[v,typography])
+  const paragraph=()=>p.evaluate(()=>[...document.querySelectorAll('main p[id]')].findIndex(e=>e.getBoundingClientRect().bottom>measure().shown[0]+5))
+  await set({},{layout:'scroll'})
+  for(const y of [3011,4507,6203]){
+    await set({},{layout:'scroll'})
+    await p.evaluate(y=>{document.querySelector('main').scrollTop=y},y)
+    await p.waitForTimeout(400)
+    const off=await p.evaluate(()=>reader.currentPos().off)
+    await set({},{layout:'pages'})
+    await p.waitForTimeout(400)
+    const near=await p.evaluate(()=>reader.currentPos().off)
+    assert.ok(Math.abs(near-off)<40,`捲動 ${off}，翻頁 ${near}`)
+    for(const change of [{bottomInset:26},{fontSize:24},{bottomInset:58},{fontSize:17},{bottomInset:26},{bottomInset:58}]){
+      const at=await paragraph()
+      await set(change)
+      await p.waitForTimeout(400)
+      assert.equal(await cuts(p),'',JSON.stringify(change))
+      assert.ok(Math.abs(await paragraph()-at)<=1,JSON.stringify([y,change,at,await paragraph()]))
+    }
+  }
+})
 // 預覽的圖自己先抓失敗：看得到的預覽不可以滑動，停下來也要接得上
 test('翻頁途中預覽的圖先失敗，字不滑動、不漏行',async t=>{
   for(const turns of [2,3,5,6]){

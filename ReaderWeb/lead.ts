@@ -21,6 +21,11 @@ export function lead(root:HTMLElement,{nodes,ni,off,T}:ReturnType<typeof buildIn
   const img=[...root.querySelectorAll('img')].findIndex(img=>{const box=img.getBoundingClientRect();return box.height&&box.top>=top&&box.top<y-1})
   return {k,img}
 }
+// 讀到第幾個字。引擎拿這一行正中間去問：單欄翻頁的第一行常是上一段的尾巴，只有幾個字，中間是空的，會答成下一段
+export function topOff(book:Book){
+  const clip=book.flow==='page'&&book.ix?.T.length?book.root.style.clipPath:''
+  return clip?lead(book.root,book.ix!,clip).k:book.topPos().off
+}
 // 讓正式卡從那一行（或那張圖）開始
 export function startAt(book:Book,{k,img}:{k:number,img:number}){
   const picture=book.root.querySelectorAll('img')[img]

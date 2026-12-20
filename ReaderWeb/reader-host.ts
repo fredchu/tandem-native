@@ -3,8 +3,8 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
-import {lead,startAt} from './lead'
-import {rangeOf} from './upstream/src/reader/textindex'
+import {lead,startAt,topOff} from './lead'
+import {ctxAt,rangeOf} from './upstream/src/reader/textindex'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
@@ -35,7 +35,7 @@ const measurable=()=>host.isConnected&&innerWidth>0&&innerHeight>0&&host.clientW
 function currentPos(){
   if(loading||!measurable())return lastGood
   const {item,ch}=book
-  const {off,ctx,frac}=book.topPos()
+  const {frac}=book,off=topOff(book),ctx=book.ix?ctxAt(book.ix,off):''
   spot=[host.scrollTop,host.scrollLeft]
   const all=overall(frac)
   const p:any={ch,off,ctx,frac,all,at:Date.now()}
@@ -72,6 +72,7 @@ function regrow(){
   layout.pagesUI.schedule()
   startAt(book,first)
   pin()
+  spot=[host.scrollTop,host.scrollLeft]
   hush()
   requestAnimationFrame(layout.pagesUI.prepare)
 }
@@ -90,6 +91,7 @@ function place(pos:any){
   else book.clip()  // 停在章首不動，但圖到了下緣要重算
   found=!pos||!!el||pos.off!=null||!!range||pos.frac!=null
   pin()
+  spot=[host.scrollTop,host.scrollLeft]
   hush()
 }
 // 引擎用相對捲動。iOS 在同一幀剛重排時會把那段距離套用兩次，最後改用絕對位置蓋過去
@@ -299,7 +301,12 @@ function restore(){
   const p=touched?here():target,led=voice.following()
   applyFlow()
   if(led&&voice.keep())return
-  place(p)
+  // 單欄翻頁只有高低變、字沒有重排（開關上下兩列）：這一頁留在原處，只重算下緣。換算成字再找回來，圖會被跳過
+  if(touched&&first&&book.flow==='page'&&root.offsetWidth===inner[0]&&root.offsetHeight===inner[1]){
+    host.scrollTop=spot[0]
+    book.clip()
+    hush()
+  }else place(p)
   voice.check()
   requestAnimationFrame(layout.pagesUI.prepare)
 }
@@ -330,7 +337,7 @@ function apply(style:any){
     previous=book.frac
   }
   const next=style.fontSize+' '+style.lineHeight+' '+layout.apply(style.typography)
-  if(book&&!loading&&next!==look){layout.pagesUI.clear();restore();again()}
+  if(book&&!loading&&next!==look){layout.pagesUI.clear();first=null;restore();again()}  // 字重排了，原處不算數
   look=next
 }
 ;(window as any).reader={

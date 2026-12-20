@@ -11,6 +11,12 @@ nonisolated final class ManualBarsTests: XCTestCase {
     @MainActor private var status: XCUIElement { app.buttons["reader.status"] }
     @MainActor private var foot: XCUIElement { app.descendants(matching: .any)["reader.foot"] }
 
+    // 測試一紅就當場停，函式裡的 defer 不會跑。轉回直放要放在這裡，不然會害到下一項
+    override func tearDown() async throws {
+        await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+        try await super.tearDown()
+    }
+
     @MainActor private func launch(_ start: String = "-fresh", _ options: [String] = ["-bigText"]) {
         continueAfterFailure = false
         let app = self.app
@@ -134,7 +140,6 @@ nonisolated final class ManualBarsTests: XCTestCase {
     // 四種狀態：內文真的長高，眼前的字留在原位
     @MainActor private func states(_ orientation: UIDeviceOrientation) {
         XCUIDevice.shared.orientation = orientation
-        defer { XCUIDevice.shared.orientation = .portrait }
         let tag = orientation == .portrait ? "portrait" : "landscape"
         launch()
         open("清晨散步 29")
@@ -168,19 +173,20 @@ nonisolated final class ManualBarsTests: XCTestCase {
     // 翻頁：開關前後，這一頁的第一行還是第一行
     @MainActor private func firstLine(_ orientation: UIDeviceOrientation) {
         XCUIDevice.shared.orientation = orientation
-        defer { XCUIDevice.shared.orientation = .portrait }
         launch()
         open("清晨散步 29")
         choose("閱讀方式", "單欄翻頁")
         swipe(-1); swipe(-1)
-        let n = line
+        // 最上面那一段，就算只剩最後一行露出來也算。不能用 line：它會跳過那一行，掉了也量不出來
+        let edge = region.minY + 20
+        let n = web.staticTexts.allElementsBoundByIndex.firstIndex { $0.frame.maxY > edge } ?? 0
         func from() -> Double { top(n) - region.minY }
         let at = from()
         for (name, go) in [("收底部", { self.press(self.deck) }), ("開底部", { self.press(self.deck) }), ("全螢幕", { self.tapMiddle() }), ("離開", { self.press(self.leave) })] as [(String, () -> Void)] {
             go()
             print("SCROLL|翻頁|\(name)|離上緣 \(from())|原本 \(at)")
-            // 段落前的空白可以縮掉，但這一段要還在最上面，前一段不可以跑回來
-            XCTAssertTrue((0 ... max(at, 24) + 2).contains(from()), name + "：第一行換了，離上緣 \(from())")
+            // 這一頁要留在原處。第一行常是上一段的尾巴，那一段的上緣在畫面外，所以比「動了多少」，不比正負
+            XCTAssertEqual(from(), at, accuracy: 2, name + "：第一行換了")
             if n > 0 { XCTAssertLessThanOrEqual(web.staticTexts.element(boundBy: n - 1).frame.maxY, region.minY + 2, name + "：前一段跑回來了") }
             keep((orientation == .portrait ? "portrait" : "landscape") + "-page-" + name)
         }
@@ -220,7 +226,6 @@ nonisolated final class ManualBarsTests: XCTestCase {
     // 播放時也由使用者決定；收著又在播，那顆鈕有紅點
     @MainActor private func sound(_ orientation: UIDeviceOrientation) {
         XCUIDevice.shared.orientation = orientation
-        defer { XCUIDevice.shared.orientation = .portrait }
         let tag = orientation == .portrait ? "portrait" : "landscape"
         launch()
         open("港邊的一日")
