@@ -166,7 +166,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
       if(pair.look===look)return
       pair.look=look
       changed=true
-      if(twin.classList.contains('broken')&&!img.classList.contains('broken'))twin.src=twin.src  // 後來補到的圖
+      if(twin.classList.contains('broken')&&!img.classList.contains('broken')){twin.removeAttribute('src');twin.src=img.src}  // 後來補到的圖。先拿掉，WebKit 才肯重載
       twin.className=img.className
       Object.assign(twin.style,{boxSizing:'border-box',width:width+'px',height:height+'px',minHeight:'0',maxWidth:'none',maxHeight:'none'})
     })
