@@ -36,17 +36,17 @@ struct ShelfView: View {
             GroupPager(shelf: shelf, groups: shown) { arranging = true }
                 .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
-                .tapeTitle(title)
-                .navigationSubtitle(store.items.isEmpty ? "" : store.status.trouble)
+                .tapeTitle(title, subtitle: store.items.isEmpty ? "" : [onDeviceOnly ? "只看手機裡的" : "", store.status.trouble].filter { !$0.isEmpty }.joined(separator: " · "))
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu("排序與篩選", systemImage: "line.3.horizontal.decrease") {
+                        Menu("排序與篩選", systemImage: onDeviceOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
                             Picker("排序", selection: $settings.sort) { ForEach(SortKey.allCases, id: \.self) { Text($0.name) } }
                             Toggle("只看手機裡的", systemImage: "iphone", isOn: $onDeviceOnly)
                             if shelf == .books {
                                 Picker("樣子", selection: $settings.bookList) { Label("封面", systemImage: "square.grid.2x2").tag(false); Label("清單", systemImage: "list.bullet").tag(true) }
                             }
                         }
+                        .accessibilityValue(onDeviceOnly ? "只看手機裡的" : "")
                     }
                 }
                 .modifier(OpensFullText())

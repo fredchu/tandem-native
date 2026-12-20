@@ -1,6 +1,11 @@
 import SwiftUI
 import TandemKit
 
+extension Palette {
+    // 表單格子上的紅字。系統紅在卡帶、牛皮紙、藍帶都不到 4.5
+    var danger: Color { Color(hex: id.isDark ? 0xFF6165 : 0xB3261E) }
+}
+
 struct MarkDraft: Identifiable {
     let id = UUID()
     let mark: ReaderMark?
@@ -42,7 +47,10 @@ struct MarkEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var failed = false
+    @State private var asksErase = false
     @FocusState private var focus: Bool
+    // 存過的，或剛打了還沒存的
+    private var hasNote: Bool { !(draft.mark?.note ?? "").isEmpty || !text.isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -68,7 +76,13 @@ struct MarkEditor: View {
                 }
                 .listRowBackground(palette.field)
                 if draft.mark != nil {
-                    Button("擦掉畫線", role: .destructive) { save(erase: true) }.listRowBackground(palette.field)
+                    Button("擦掉畫線", role: .destructive) { if hasNote { asksErase = true } else { save(erase: true) } }
+                        .foregroundStyle(palette.danger)
+                        .listRowBackground(palette.field)
+                        .alert("連備註一起擦掉？", isPresented: $asksErase) {
+                            Button("取消", role: .cancel) {}
+                            Button("擦掉畫線和備註", role: .destructive) { save(erase: true) }
+                        } message: { Text("擦掉之後救不回來。") }
                 }
             }
             .scrollContentBackground(.hidden)

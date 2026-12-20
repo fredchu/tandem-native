@@ -54,6 +54,14 @@ import Testing
     await wait("從頭播") { s.playback.phase == .playing }
     #expect(fake.position == 0 && s.records["a"]?.local?.all == 0)
   }
+  // 復原「從頭開始」：暫停的聲音也回到原來那一秒，不自己播起來
+  @Test func undoBringsThePausedSoundBack() async {
+    let s = await paused()
+    s.restart("a", undoable: true)
+    #expect(s.playback.elapsed == 0)
+    s.undoMark()
+    #expect(s.playback.elapsed == 30 && s.playback.phase == .paused && s.records["a"]?.local?.sec == 30)
+  }
   // 正在播的時候標成讀完：聲音停下來，之後不可以又把它改回「讀到一半」。
   @Test func finishingWhilePlayingIsNotUndone() async {
     let s = await paused()

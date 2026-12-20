@@ -163,7 +163,7 @@ struct ShareSheet: View {
         }
         .disabled(locked)
         Section {
-            Button(store.sharing.stopping.contains(share.code) ? "正在停止…" : "停止分享", role: .destructive) { asksStop = true }.disabled(locked).foregroundStyle(locked ? palette.ink3 : .red)
+            Button(store.sharing.stopping.contains(share.code) ? "正在停止…" : "停止分享", role: .destructive) { asksStop = true }.disabled(locked).foregroundStyle(locked ? palette.ink3 : palette.danger)
                 .alert("停止分享？", isPresented: $asksStop) {
                     Button("取消", role: .cancel) {}
                     // 確認框開著時可能剛好在忙，停止要排隊，不可以略過

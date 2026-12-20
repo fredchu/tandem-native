@@ -32,6 +32,23 @@ import Testing
         }
     }
 
+    // 「擦掉畫線」「停止分享」：紅字放在表單格子上（內文卡疊 6% 墨色）
+    @Test func dangerReadable() {
+        func parts(_ c: Color) -> [Double] { let r = c.resolve(in: EnvironmentValues()); return [r.red, r.green, r.blue].map(Double.init) }
+        func light(_ c: [Double]) -> Double {
+            let l = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        for id in ThemeID.allCases {
+            let p = Palette(id)
+            let field = light(zip(parts(p.card), parts(p.ink)).map { $0 * 0.94 + $1 * 0.06 })
+            func ratio(_ c: Color) -> Double { let t = light(parts(c)); return (max(t, field) + 0.05) / (min(t, field) + 0.05) }
+            let system = UIColor.systemRed.resolvedColor(with: UITraitCollection(userInterfaceStyle: p.id.isDark ? .dark : .light))
+            print("紅字對比｜\(id.name)｜系統紅 \(ratio(Color(uiColor: system)))｜現在 \(ratio(p.danger))")
+            #expect(ratio(p.danger) >= 4.5, "\(id)")
+        }
+    }
+
     @Test func webColors() {
         let values: [ThemeID: [UInt32]] = [
             .cassette: [0x2a1c15,0x3a2a21,0x8e705d,0xd8c9bd,0xb3a194,0xffffff,0x1a1a1a,0x4d4d4d,0x6e6e6e,0xe6e0db,0x1d5fa8],

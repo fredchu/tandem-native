@@ -28,6 +28,8 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
                 let words = text.split(separator: " ", maxSplits: 2).map(String.init)
                 let path = words.count > 1 ? words[1] : ""
                 if words.first == "PUT", !self.down { self.written += 1 }
+                if words.first == "PUT", !self.down, path.hasPrefix("/api/progress/"), let body = text.components(separatedBy: "\r\n\r\n").last,
+                   let place = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] { self.places.append(place["all"] as? Double ?? -1) }
                 let late = words.first == "PUT" && path.hasPrefix("/api/share/") ? self.shareLate : 0
                 if !self.down, self.code == nil {
                     if late > 0 { self.queue.asyncAfter(deadline: .now() + late) { self.share("PUT", path, text) } } else { self.share(words.first ?? "", path, text) }
@@ -52,6 +54,8 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     func answer(_ n: Int?) { queue.sync { code = n } } // 一律回這個狀態碼；nil＝恢復正常
     func cut(_ on: Bool) { queue.sync { down = on } } // 伺服器暫時壞掉
     var writes: Int { queue.sync { written } }
+    private var places: [Double] = []
+    var sentPlaces: [Double] { queue.sync { places } } // 收到的進度，每筆讀到全部的幾成
     func stop() { listener.cancel() }
 
     // 分享：規則照網頁版。sharable 開了才像有設對外網址的伺服器
