@@ -296,6 +296,7 @@ public final class ReaderSession {
       if message["user"] as? Bool == true {
         failedSave = nil  // 使用者已經移到新位置
         moved = true
+        if store?.playback.owns(id) == true { store?.movedByHand(id) }  // 播放中不記翻到哪，但復原要收掉
         save()
         // 停下來就存本機；送出去最多二十秒一次，離開時再送一次。
         if lastPush.timeIntervalSinceNow < -20 {

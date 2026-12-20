@@ -152,13 +152,17 @@ import Testing
   // 接著按了另一篇：前一篇照送，只有後一篇能復原
   @Test func onlyTheLastCanBeUndone() async throws {
     let s = await store()
+    s.read("2", Position(ch: 0, off: 9, frac: 0.6, all: 0.6, at: 220))
     s.markFinished("1", undoable: true)
     s.markFinished("2", undoable: true)
     #expect(s.undoing?.id == "2")
     await s.flush()
     #expect(server.now?.all == 1)
     s.undoMark()
-    #expect(item(s)?.progress == 1 && s.items.first { $0.id == "2" }?.progress == nil)
+    #expect(item(s)?.progress == 1 && s.items.first { $0.id == "2" }?.progress == 0.6)
+    s.markFinished("1", undoable: true)
+    s.movedByHand("2")
+    #expect(s.undoing?.id == "1", "翻的是別篇，不收")
   }
   // 這幾秒裡別台讀到別處：復原後照樣問，不可以默默蓋掉別台
   @Test func anotherDeviceMeanwhile() async throws {
@@ -195,7 +199,8 @@ import Testing
   @Test func previewGoesBackToo() {
     let s = LibraryStore.preview([LibraryItem(id: "a", no: 1, kind: .md, title: "a", author: "", source: "s", category: nil, added: .now, firstSeen: .now)])
     s.markFinished("a", undoable: true)
-    #expect(s.items[0].progress == 1)
+    s.restart("a", undoable: true)
+    #expect(s.items[0].progress == 0)
     s.undoMark()
     #expect(s.items[0].progress == nil)
   }

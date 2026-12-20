@@ -16,6 +16,8 @@ public final class LibraryStore {
   public let sharing = Sharing()
   public internal(set) var undoing: UndoOffer?  // 剛按的「標成讀完」「從頭開始」，還可以反悔
   @ObservationIgnored var undoTimer: Task<Void, Never>?
+  @ObservationIgnored private var undoPlace: Position?  // 按了之後的位置。聲音自己往前唸時跟著走
+  @ObservationIgnored var soundMoves = false  // 正在記的位置是聲音自己唸到的，不是人移動的
   @ObservationIgnored var undoTime = Duration.seconds(6)
   @ObservationIgnored public var keepsUndo: @MainActor () -> Bool = { false }  // 旁白開著時不可以自己收起來
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
@@ -537,6 +539,7 @@ public final class LibraryStore {
   public func markFinished(_ id: String, undoable: Bool = false) { mark(id, 1, undoable) }
   public func restart(_ id: String, undoable: Bool = false) { mark(id, 0, undoable) }
   private func mark(_ id: String, _ value: Double, _ undoable: Bool) {
+    let first = waitsForUndo(id) ? undoing : nil  // 同一篇又按一次：復原要回到第一次之前
     // 正在播的先停，不然下一秒又把「讀完」改回讀到一半。
     if value == 1, playback.owns(id) { playback.toggle() }
     let before = records[id], shown = items.first { $0.id == id }
@@ -554,7 +557,8 @@ public final class LibraryStore {
     // 聲音也要跟著，不然再按播放會從舊位置接，又把剛標的蓋掉。
     if let p = records[id]?.local { playback.follow(id, p) }
     if undoable, saved, shown != nil || before != nil {
-      undoing = UndoOffer(id: id, finished: value == 1, before: before, shown: shown, marked: records[id]?.local)
+      undoing = UndoOffer(id: id, finished: value == 1, before: first?.before ?? before, shown: first?.shown ?? shown)
+      undoPlace = records[id]?.local
       countDown()
     }
   }
@@ -564,7 +568,7 @@ public final class LibraryStore {
 public struct UndoOffer: Equatable, Sendable {
   public let id: String
   public let finished: Bool  // 「標成讀完」；否則是「從頭開始」
-  let before: Record?, shown: LibraryItem?, marked: Position?
+  let before: Record?, shown: LibraryItem?
 }
 extension LibraryStore {
   private func countDown() {
@@ -613,9 +617,14 @@ extension LibraryStore {
     Task { await flush() }
   }
   private func waitsForUndo(_ id: String) -> Bool { undoing.map { currentID(for: $0.id) == id } ?? false }
-  // 位置又變了，復原會蓋掉新的，所以收起來。
+  /// 人自己在這一篇移動了，就不再提供復原。
+  func movedByHand(_ id: String) { if waitsForUndo(id) { endUndo() } }
+  // 人又讀到別處，復原會蓋掉新的，所以收起來。聲音自己往前唸的不算。
   private func checkUndo() {
-    guard let offer = undoing, env != nil, records[currentID(for: offer.id)]?.local != offer.marked else { return }
+    guard let offer = undoing, env != nil else { return }
+    let place = records[currentID(for: offer.id)]?.local
+    if soundMoves { undoPlace = place }
+    guard place != undoPlace else { return }
     undoing = nil
     undoTimer?.cancel()
   }

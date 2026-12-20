@@ -296,7 +296,7 @@ public final class PlaybackController {
       guard opened else { return }
       core.didEnd()
       move(to: duration)
-      record()
+      record(byHand: false)
       push()
       sleep = nil
       showPhase()
@@ -447,10 +447,13 @@ public final class PlaybackController {
   func owns(_ id: String) -> Bool { itemID == id && isPlaying }
   private func sample() {
     guard opened, core.settled, abs(elapsed - sampledSeconds) > 0.5 else { return }
-    record()
+    record(byHand: false)
   }
-  private func record() {
+  // byHand：人拖進度、跳章。聲音自己唸到這裡的，不收掉「復原」。
+  private func record(byHand: Bool = true) {
     moveOn()
+    store?.soundMoves = !byHand
+    defer { store?.soundMoves = false }
     guard let store, let id = itemID else { return }
     let here = store.records[id]?.local, cue = cue(at: elapsed)
     var p = Position(ch: cue?.chapter ?? here?.ch ?? 0, at: Int64(Date().timeIntervalSince1970 * 1000))
