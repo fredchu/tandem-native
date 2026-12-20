@@ -2,7 +2,7 @@ import {typography} from './typography'
 import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
-import {missing} from './api'
+import {missing,sizes} from './api'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
@@ -76,10 +76,40 @@ function pin(){
     host[axis]=to
   }
 }
-// 內文的圖與字型都在本機，等它們排好再定位，不然位置會被推走
+// 知道寬高的圖先占好位置，字不用等圖。直排的圖同時受寬高限制，占的位置會不準，照舊等圖
+function hold(root:HTMLElement){
+  if(document.body.dataset.vertical==='on'||[root,root.querySelector('p')||root].some(el=>getComputedStyle(el).writingMode.includes('vertical')))return
+  for(const img of root.querySelectorAll('img')){
+    const size=sizes[img.getAttribute('src')??'']
+    if(!size||img.naturalWidth||['width','height','srcset','style'].some(name=>img.hasAttribute(name)))continue
+    img.setAttribute('width',String(size[0]))
+    img.setAttribute('height',String(size[1]))
+    img.dataset.held=''
+  }
+}
+// 圖到了就拿掉占位，回到原本的排法。高度沒變，不必重新定位
+for(const type of ['load','error'])document.addEventListener(type,event=>{
+  const img=event.target
+  if(!(img instanceof HTMLImageElement)||!('held' in img.dataset))return
+  for(const name of ['width','height','data-held'])img.removeAttribute(name)
+  if(type==='load')event.stopPropagation()
+},true)
+// 字出來之後才載占好位置的圖，從畫面附近開始。翻頁的預覽卡是複製品，要一起載
+function loadHeld(){
+  const mine=turn
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(mine!==turn)return
+    const top=host.getBoundingClientRect().top
+    const far=(img:Element)=>{const r=img.getBoundingClientRect();return r.bottom<top?top-r.bottom:Math.max(0,r.top-top)}
+    const images=[...document.querySelectorAll<HTMLImageElement>('img[data-held]')].map(img=>({img,far:far(img)}))
+    for(const {img} of images.sort((a,b)=>a.far-b.far))img.loading='eager'
+  }))
+}
+// 內文的字型與不知道寬高的圖都在本機，等它們排好再定位，不然位置會被推走
 function settled(root:HTMLElement){
+  hold(root)
   root.offsetHeight  // 先排版，字體檔才會開始載，不然 ready 會以為不用等
-  const images=[...root.querySelectorAll('img')].map(img=>{
+  const images=[...root.querySelectorAll<HTMLImageElement>('img:not([data-held])')].map(img=>{
     img.loading='eager'
     return img.complete?null:new Promise(done=>{
       img.addEventListener('load',done,{once:true})
@@ -120,7 +150,8 @@ async function openAt(n:number,pos:any){
   // 先在底下備好，到齊了才換上去。這段時間畫面還是原來那一章
   const slot=layout.pagesUI.load(n)
   try{
-    await slot.done
+    // 滑過去的那一頁要連圖都到齊；其他時候字先出來，圖隨後補上
+    await (layout.pagesUI.crossing()?slot.shown:slot.done)
     if(mine!==turn||!root.isConnected)return false
   }catch(error:any){
     if(mine!==turn)return false
@@ -146,6 +177,7 @@ async function openAt(n:number,pos:any){
   delete lastGood.anchor
   place(pos)
   loading=false
+  loadHeld()
   again()
   voice.opened()
   requestAnimationFrame(layout.pagesUI.prepare)
@@ -213,9 +245,11 @@ function apply(style:any){
   look=next
 }
 ;(window as any).reader={
-  async start(item:Item,marks:any[],pos:any,style?:any){
+  async start(item:Item,marks:any[],pos:any,style?:any,early=false){
     loading=true
     if(style)apply(style)
+    // 預先備好的頁面剛放上畫面，大小要等一下才到
+    for(let i=0;early&&i<50&&!measurable();i++)await sleep(10)
     gone=-1
     book=new Book(item,host,root,document.querySelector('#styles')!,null,n=>n===gone?missing:`/api/doc/${item.id}/${n}`)
     book.marks=marks

@@ -57,13 +57,15 @@ public final class ReaderSession {
   }
 
   convenience init(store: LibraryStore, root: URL, row: Record, item: LibraryItem, book: Book) {
-    let local = LocalReader(content: book.content, root: root)
+    let spare = store.takeSpareReader()
+    let local = spare?.local ?? LocalReader(root: root)
+    local.use(book.content)
     self.init(
       item: item,
       chapters: book.detail.chapters.enumerated().map { i, c in
         Chapter(index: i, title: c.title, subs: (c.subs ?? []).map { .init(id: $0.id, title: $0.title) })
       },
-      webView: local.makeView())
+      webView: spare?.view ?? local.makeView())
     self.store = store
     (webView as? MarkWebView)?.readerSession = self
     self.book = book
@@ -83,11 +85,11 @@ public final class ReaderSession {
     local.received = { [weak self] in self?.receive($0) }
     local.terminated = { [weak self] in self?.loadPage() }
     local.fetchChapter = { [weak self] in await self?.bring($0, quiet: true) ?? .cancelled }
-    loadPage()
+    loadPage(prepared: spare != nil)
   }
 
   // 程序終止與逾時共用兩次機會，直到 reader.start 完成才算成功。
-  private func loadPage() {
+  private func loadPage(prepared: Bool = false) {
     guard !closed, failure == nil, let local, let store else { return }
     isReady = false
     watchdog?.cancel()
@@ -110,8 +112,30 @@ public final class ReaderSession {
       }
       if !Task.isCancelled { self?.loadPage() }
     }
-    if let loadPage = store.loadPage { loadPage(webView, local) }
+    if prepared { useSpare(local) }
+    else if let loadPage = store.loadPage { loadPage(webView, local) }
     else { local.load(webView) }
+  }
+
+  // 預先備好的頁面：先確定網頁程式還活著，再等它放上畫面、拿到外觀才排字。
+  // 網頁程式死了不一定會通知，問了沒回就當場重新載入，不要等到逾時。
+  private func useSpare(_ local: LocalReader) {
+    let attempt = attempts
+    var alive = false
+    local.loaded = nil
+    Task { [webView] in
+      alive = (try? await webView.callAsyncJavaScript("return typeof reader", contentWorld: .page)) as? String == "object"
+    }
+    Task { [weak self] in
+      for _ in 0..<50 {
+        guard let self, !closed, attempts == attempt else { return }
+        if alive, style != nil, webView.window != nil, !webView.bounds.isEmpty { break }
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+      guard let self, !closed, attempts == attempt else { return }
+      local.loaded = { [weak self] in self?.begin() }
+      if alive { begin(early: true) } else { local.load(webView) }
+    }
   }
 
   isolated deinit {
@@ -204,11 +228,11 @@ public final class ReaderSession {
     return trouble
   }
 
-  private func begin() {
+  private func begin(early: Bool = false) {
     guard let book else { return }
     var arguments: [String: Any] = [
       "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
-      "style": style.map(json) ?? NSNull(),
+      "style": style.map(json) ?? NSNull(), "early": early,
     ]
     let conversion = store?.s2t(for: item.id) ?? item.simplified
     arguments["item"] = readerItem(book.itemData, conversion)
@@ -217,7 +241,7 @@ public final class ReaderSession {
     Task { [weak self, webView] in
       do {
         _ = try await webView.callAsyncJavaScript(
-          "await reader.start(item, marks, pos, style)", arguments: arguments,
+          "await reader.start(item, marks, pos, style, early)", arguments: arguments,
           contentWorld: .page)
         guard let self, !closed, attempts == attempt else { return }
         watchdog?.cancel()
@@ -225,7 +249,8 @@ public final class ReaderSession {
         if failure == .stuck { failure = nil }
         isReady = true
         #if os(iOS)
-          (webView as? MarkWebView)?.takeFocus()
+          // 拿焦點會順便載鍵盤，會卡住畫面一下，所以等字畫出來再拿。讓網頁畫完自己說，這裡不抓著它等
+          call("requestAnimationFrame(() => requestAnimationFrame(() => webkit.messageHandlers.reader.postMessage({drawn: true})))", [:])
         #endif
         paintMarks()
         store?.playback.tellReader(again: true)
@@ -234,6 +259,7 @@ public final class ReaderSession {
         if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
+        store?.prepareReader(after: .seconds(1.5))  // 這一篇排好了，再備下一篇的
       } catch {
         // 網頁程序被收掉也會走到這裡，那種情況會自己重來。
         guard let self, !closed, attempts == attempt, failure == nil else { return }
@@ -247,6 +273,9 @@ public final class ReaderSession {
 
   private func receive(_ message: [String: Any]) {
     receiveMark(message)
+    #if os(iOS)
+      if message["drawn"] != nil { (webView as? MarkWebView)?.takeFocus() }
+    #endif
     if let length = message["length"] as? Int { documentLength = length }
     if let value = message["position"] as? [String: Any],
       let data = try? JSONSerialization.data(withJSONObject: value),
@@ -394,6 +423,26 @@ public final class ReaderSession {
 }
 
 extension LibraryStore {
+  // 叫醒網頁程式最花時間，所以先備好一頁空的，點了文章就直接排字。一次只留一頁。
+  func prepareReader(after delay: Duration) {
+    guard preparesReader, loadPage == nil, let env else { return }
+    Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard let self, spareReader == nil else { return }
+      let local = LocalReader(root: env.root)
+      let view = local.makeView()
+      spareReader = (local, view)
+      // 系統把它收走就算了，下次打開走原本的路
+      local.terminated = { [weak self, weak local] in if self?.spareReader?.local === local { self?.spareReader = nil } }
+      local.load(view)
+    }
+  }
+  func takeSpareReader() -> (local: LocalReader, view: WKWebView)? {
+    guard let spare = spareReader, spare.local.isLoaded else { return nil }
+    spareReader = nil
+    return spare
+  }
+
   public func openReader(_ oldID: String) async throws(ReaderError) -> ReaderSession {
     let id = currentID(for: oldID)
     guard let env, let known = records[id] else { throw .missing }

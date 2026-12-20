@@ -295,7 +295,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     finish?.()
     if(Math.abs(d)!==1||n<0||n>=b.chapterCount||reduced().matches||!able())return false
     let failed=false
-    await Promise.race([chapters.load(n).done.catch(()=>{failed=true}),new Promise(done=>setTimeout(done,250))])
+    await Promise.race([chapters.load(n).shown.catch(()=>{failed=true}),new Promise(done=>setTimeout(done,250))])
     if(failed||!able()||!begin(d,n,false))return false
     const arrive=new Promise<void>(done=>landed=done)
     settle(true,true)

@@ -318,6 +318,58 @@ test('橫放大字的章標題不可切半行',async t=>{
   assert.ok(inside)
 })
 
+for(const layout of ['scroll','pages'])test('圖很慢時字先出來，圖補上後字不動：'+layout,async t=>{
+  const browser=await webkit.launch()
+  t.after(()=>browser.close())
+  const p=await browser.newPage({viewport:{width:390,height:650}})
+  // 寬圖、比半頁高的圖、比欄寬小的圖都有。一張沒給寬高的 svg 很快就到，照舊等它
+  const size=i=>[[1200,800],[600,1800],[120,90]][i%3]
+  const draw=(w,h)=>`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}"/></svg>`
+  const html='<p><img src="/api/img/quick.svg"></p>'+Array.from({length:60},(_,i)=>`<p id="p${i}">第${i}段清晨的河岸有鳥兒飛過，${'水面很亮。'.repeat(i%5+3)}</p>`+(i%3?'':`<p><img loading="lazy" src="/api/img/${i/3}.png?a=1&amp;b=2"></p>`)).join('')
+  const sizes=Object.fromEntries(Array.from({length:20},(_,i)=>[`/api/img/${i}.png?a=1&b=2`,size(i)]))
+  let late=0
+  await p.route('http://reader.test/**',async r=>{
+    const path=new URL(r.request().url()).pathname.slice(1)
+    if(path.startsWith('api/md/'))return r.fulfill({json:{html,sizes}})
+    if(path==='api/img/quick.svg')return r.fulfill({body:draw(80,200),contentType:'image/svg+xml'})
+    if(path.startsWith('api/img/')){
+      await new Promise(done=>setTimeout(done,1500))
+      late++
+      return r.fulfill({body:draw(...size(Number(path.match(/\d+/)[0]))),contentType:'image/svg+xml'})
+    }
+    const body=readFileSync(assets+path)
+    await r.fulfill({body:path==='index.html'?body.toString().replace(/<meta http-equiv.*?>/,''):body,
+      contentType:{html:'text/html',css:'text/css',js:'text/javascript'}[path.split('.').pop()]??'font/woff2'})
+  })
+  await p.goto('http://reader.test/index.html')
+  const item={id:'a',kind:'md',title:'慢圖',chapters:[],settings:{}}
+  const style={theme:'night',fontSize:17,lineHeight:1.85,topInset:0,bottomInset:0,typography:{font:'sans',layout}}
+  const open=pos=>p.evaluate(async([item,pos,style])=>{
+    const from=performance.now()
+    await reader.start(item,[],pos,style)
+    return performance.now()-from
+  },[item,pos,style])
+  // 每一段的位置都記，上面、畫面上、下面都不可以動
+  const see=()=>p.evaluate(()=>({tops:[...document.querySelectorAll('article p[id]')].map(e=>Math.round(e.getBoundingClientRect().top)),pos:reader.currentPos().off}))
+  await open(null)
+  const off=await p.evaluate(()=>reader.sample(.5).off)
+  await p.reload()
+  late=0
+  const took=await open({ch:0,off})
+  assert.ok(took<700,'字等了 '+Math.round(took)+' 毫秒')
+  assert.equal(late,0)
+  const before=await see()
+  assert.ok(Math.abs(before.pos-off)<40,JSON.stringify([before.pos,off]))
+  await p.waitForFunction(()=>[...document.images].every(i=>i.complete&&i.naturalWidth),null,{timeout:15000})
+  await p.waitForTimeout(100)
+  assert.deepEqual(await see(),before)
+  // 占位要拿乾淨，比例才不會被撐歪
+  assert.deepEqual(await p.evaluate(()=>[...document.querySelectorAll('article img')].filter(i=>{
+    const r=i.getBoundingClientRect()
+    return i.hasAttribute('width')||i.hasAttribute('data-held')||Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight)>.02
+  }).length),0)
+})
+
 test('只取消拖頁手勢衍生的點擊，下一次點按、多指及系統取消不受影響',async t=>{
   const p=await paged(t)
   const results=await p.evaluate(async()=>{
@@ -641,4 +693,51 @@ test('樣式檔載不到，章照樣開得起來',async t=>{
   await p.evaluate(()=>{reader.apply({...look,fontSize:18});window.error='';return reader.jump(3,null).catch(e=>{window.error=String(e)})})
   assert.equal(await p.evaluate(()=>window.error),'')
   assert.equal(await chapter(p),3)
+})
+// 鄰章的圖知道寬高、來得慢：滑進來那一頁要連圖都在。章首、章尾各有一張，中間也有
+for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['還沒備好就翻',360,1,true]])test('滑進來的頁不缺圖：'+name,async t=>{
+  const p=await page(t,read('reader.js'),true)
+  await p.route(base+'/api/img/**',async r=>{
+    await new Promise(done=>setTimeout(done,250))
+    await r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="teal"/></svg>'})
+  })
+  await p.evaluate(async at=>{
+    const text=n=>Array.from({length:30},(_,i)=>`<p>章${n}第${i}段，清晨的河岸有鳥兒飛過。</p>`).join('')
+    const img=(n,i)=>`<p><img loading="lazy" src="/api/img/${n}-${i}.png"></p>`
+    window.fetch=async path=>{
+      const n=Number(path.split('/').pop()),sizes={}
+      for(let i=0;i<3;i++)sizes[`/api/img/${n}-${i}.png`]=[300,200]
+      return new Response(JSON.stringify({styles:[],bodyClass:'',inline:'',sizes,html:img(n,0)+text(n)+img(n,1)+text(n)+img(n,2)}))
+    }
+    window.webkit={messageHandlers:{reader:{postMessage(){}}}}
+    window.tapAt=x=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:x,clientY:250,bubbles:true}))
+    const from=performance.now()
+    await reader.start({id:'pic',kind:'epub',chapters:[0,1].map(i=>({title:'章名'+i,chars:900}))},[],{ch:at,frac:at?0:1},
+      {theme:'day',fontSize:17,lineHeight:1.85,topInset:20,bottomInset:30,typography:{layout:'pages'}})
+    window.took=performance.now()-from
+  },x>200?0:1)
+  assert.ok(await p.evaluate(()=>took)<240,'第一次打開不等圖')
+  if(!early)await p.waitForTimeout(1200)
+  // 內文卡或備好的卡一露出來，畫面上的圖就要有內容。章名頁不算
+  await p.evaluate(()=>{
+    window.blank=0;window.frames=0
+    const look=()=>{
+      const cards=[document.querySelector('.card.under.next'),window.moved&&document.querySelector('main')].filter(Boolean)
+      for(const card of cards)for(const img of card.querySelectorAll('img')){
+        const r=img.getBoundingClientRect()
+        if(r.bottom<=0||r.top>=innerHeight||r.width<1)continue
+        frames++
+        if(!img.naturalWidth)blank++
+      }
+      if(reader.currentPos()?.ch===window.to)window.moved=true
+      requestAnimationFrame(look)
+    }
+    look()
+  })
+  await p.evaluate(([x,to])=>{window.to=to;tapAt(x)},[x,to])
+  await p.waitForTimeout(1500)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),to)
+  assert.ok(await p.evaluate(()=>frames)>3,'沒看到圖')
+  assert.equal(await p.evaluate(()=>blank),0)
+  await p.waitForFunction(()=>[...document.images].every(i=>i.naturalWidth&&!i.hasAttribute('data-held')),null,{timeout:5000})
 })

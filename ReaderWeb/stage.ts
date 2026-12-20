@@ -1,7 +1,7 @@
 import {Book} from './upstream/src/reader/engine'
 
 // 換章的後台：新的一章先在底下的卡片備好（樣式、字體、圖都到齊），再一次換上去。
-export type Slot={n:number,card:HTMLElement,root:HTMLElement,book:Book,ready:boolean,at:string,done:Promise<void>}
+export type Slot={n:number,card:HTMLElement,root:HTMLElement,book:Book,ready:boolean,at:string,done:Promise<void>,shown:Promise<void>}  // done＝字排好，shown＝章首與章尾的圖也到了
 
 // 兩章會同時在畫面上，各章的樣式只能管自己那張卡。:where 不增加權重，排版結果跟沒加時相同
 function scope(rules:CSSRuleList,part:string){
@@ -28,6 +28,15 @@ export function stage(host:HTMLElement,root:HTMLElement,current:()=>Book,settled
     slot?.card.remove()
     slot?.book.styleHost.remove()
   }
+  // 滑進來會停在章首或章尾，那兩頁內的圖先載好，其餘接著載
+  async function pictures(inner:HTMLElement){
+    const all=inner.getBoundingClientRect(),near=host.clientHeight*2
+    const held=[...inner.querySelectorAll<HTMLImageElement>('img[data-held]')].map(img=>({img,r:img.getBoundingClientRect()}))
+    const edge=held.filter(({r})=>r.top<all.top+near||r.bottom>all.bottom-near)
+    for(const {img} of edge)img.loading='eager'
+    await Promise.race([Promise.all(edge.map(({img})=>img.decode().catch(()=>{}))),new Promise(done=>setTimeout(done,1000))])
+    for(const {img} of held)img.loading='eager'
+  }
   function load(n:number){
     const b=current(),old=slots.get(n)
     if(old&&old.book.item===b.item&&old.book.s2t===b.s2t)return old
@@ -52,7 +61,7 @@ export function stage(host:HTMLElement,root:HTMLElement,current:()=>Book,settled
     const book=new Book(b.item,card,inner,styles,mdUrl,docUrl)
     book.s2t=b.s2t
     book.cues=b.cues
-    const slot:Slot={n,card,root:inner,book,ready:false,at:'',done:Promise.resolve()}
+    const slot:Slot={n,card,root:inner,book,ready:false,at:'',done:Promise.resolve(),shown:Promise.resolve()}
     slot.done=(async()=>{
       try{
         await book.show(n)
@@ -65,10 +74,15 @@ export function stage(host:HTMLElement,root:HTMLElement,current:()=>Book,settled
         if(slots.get(n)===slot)drop(n)
         throw error
       }
+    })()
+    slot.shown=slot.done.then(async()=>{
+      await new Promise(done=>setTimeout(done))  // 第一次打開會在這時搬走，圖由那邊載
+      if(slots.get(n)!==slot)return
+      await pictures(inner)
       slot.ready=true
       if(slots.get(n)===slot)arrived(slot)
-    })()
-    slot.done.catch(()=>{})
+    })
+    slot.shown.catch(()=>{})
     slots.set(n,slot)
     return slot
   }

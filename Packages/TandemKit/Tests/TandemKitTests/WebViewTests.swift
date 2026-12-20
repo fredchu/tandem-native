@@ -434,6 +434,109 @@
       await next.close()
     }
 
+    // 圖還沒載，就先照檔案裡的寬高占好位置。
+    @Test func pictureSizesComeWithTheText() async throws {
+      let s = await store()
+      let session = try await s.openReader("a")
+      await show(session)
+      let size = await js(session, "const src=document.querySelector('img').getAttribute('src');return (await (await fetch('/api/md/a')).json()).sizes[src].join()") as? String
+      #expect(size == "40,300")
+      await wait { await js(session, "return document.querySelector('img').naturalHeight") as? Int == 300 }
+      #expect(await js(session, "return document.querySelector('img').hasAttribute('width')") as? Bool == false)
+      await session.close()
+    }
+
+    // 預先備好的頁面：接手的是同一頁，外觀、位置、進度都照舊；排好後再備一頁。
+    @Test func preparedPageOpensAtTheSavedPlace() async throws {
+      let s = await store()
+      let first = try await s.openReader("a")
+      await show(first)
+      await scroll(first, 3000)
+      await wait { s.records["a"]?.local != nil }
+      let place = await top(first)
+      first.webView.removeFromSuperview()
+      await first.close()
+
+      let view = try await prepared(s)
+      let session = try await s.openReader("a")
+      #expect(session.webView === view && s.spareReader == nil)
+      session.webView.frame = .zero
+      window.addSubview(session.webView)
+      try await Task.sleep(for: .milliseconds(60))  // 畫面晚一點才給大小和外觀
+      #expect(!session.isReady)
+      var style = ReaderStyle()
+      style.theme = "night"
+      session.apply(style)
+      await show(session)
+      #expect(abs(await top(session) - place) <= 1)
+      #expect(await js(session, "return document.documentElement.dataset.theme") as? String == "night")
+      await scroll(session, 5000)
+      await wait { await top(session) > place + 5 }
+      let moved = await top(session)
+      #expect(moved > place)
+      await wait { s.spareReader?.local.isLoaded == true }
+      await session.close()
+      #expect(s.spareReader?.view !== session.webView)
+      s.spareReader = nil
+    }
+
+    // 備好的頁面是空的時候還不知道工具列開著沒。打開時用當下的上下留白，打開途中又改了也要跟上。
+    @Test(arguments: [false, true]) func preparedPageUsesTheBarsOfTheMoment(_ changes: Bool) async throws {
+      let s = await store()
+      let view = try await prepared(s)
+      let session = try await s.openReader("a")
+      #expect(session.webView === view)
+      var look = style("sans", pages: true)
+      (look.topInset, look.bottomInset) = (60, 58)
+      session.apply(look)
+      session.webView.frame = window.bounds
+      window.isHidden = false
+      window.addSubview(session.webView)
+      if changes {
+        try await Task.sleep(for: .milliseconds(30))  // 讓打開的動作先起跑
+        (look.topInset, look.bottomInset) = (0, 26)
+        session.apply(look)
+      }
+      await wait { session.isReady }
+      let want = changes ? "0px 26px 674" : "60px 58px 582"
+      await wait {
+        await js(session, "const m=document.querySelector('main'),c=getComputedStyle(m);return c.top+' '+c.bottom+' '+m.clientHeight") as? String == want
+      }
+      s.preparesReader = false
+      s.spareReader = nil
+      await session.close()
+    }
+
+    // 備好的頁面死了：通知到了就不用它；沒通知也要當場發現，不可以等到逾時。
+    @Test func deadPreparedPageStillOpens() async throws {
+      let s = await store()
+      for told in [true, false] {
+        let view = try await prepared(s)
+        if told {
+          s.spareReader?.local.webViewWebContentProcessDidTerminate(view)
+          #expect(s.spareReader == nil)
+        } else {
+          // 像死掉一樣：頁面裡什麼都沒有
+          _ = try await view.callAsyncJavaScript("window.reader=undefined", contentWorld: .page)
+        }
+        let start = ContinuousClock.now
+        let session = try await s.openReader("a")
+        await show(session)
+        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(await top(session) == 0)
+        session.webView.removeFromSuperview()
+        await session.close()
+        s.preparesReader = false
+        s.spareReader = nil
+      }
+    }
+    private func prepared(_ s: LibraryStore) async throws -> WKWebView {
+      s.preparesReader = true
+      s.prepareReader(after: .zero)
+      await wait { s.spareReader?.local.isLoaded == true }
+      return try #require(s.spareReader?.view)
+    }
+
     @Test func imagesAppearWhenTheyArrive() async throws {
       await server.set(status: ["/img/": 503])
       let s = await store()
