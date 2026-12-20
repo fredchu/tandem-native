@@ -501,10 +501,41 @@ const watch=p=>p.evaluate(()=>{
   window.seen=[]
   // 取樣點剛好落在兩頁中間的細縫時不算
   const seam=()=>[...document.querySelectorAll('.card')].some(c=>{const r=c.getBoundingClientRect();return Math.min(Math.abs(r.left-195),Math.abs(r.right-195))<1})
-  // 滑動中兩張卡要一直緊貼
+  // 滑動中兩張卡要一直緊貼。每問一次位置，WebKit 都照當下的時鐘重算；兩次問話之間跳 1 毫秒就差好幾點。
+  // 所以原頁前後各量一次，兩次相同才是同一刻，這一格才算數；一直量不到同一刻就當作沒過
   window.gap=0
-  const look=()=>{const l=lines().join('|');if(seen.at(-1)!==l&&!seam())seen.push(l);if(document.getAnimations().length){const [x,y]=[document.querySelector('main'),document.querySelector('.next')].map(c=>c.getBoundingClientRect().left);gap=Math.max(gap,Math.abs(Math.abs(x-y)-390))};window.looking=requestAnimationFrame(look)}
+  const left=c=>c.getBoundingClientRect().left
+  window.apart=()=>{
+    const [m,n]=[document.querySelector('main'),document.querySelector('.next')]
+    for(let i=0;n&&i<50;i++){const x=left(m),y=left(n);if(left(m)===x)return Math.abs(Math.abs(x-y)-390)}
+    return Infinity
+  }
+  const look=()=>{const l=lines().join('|');if(seen.at(-1)!==l&&!seam())seen.push(l);if(document.getAnimations().length)gap=Math.max(gap,apart());window.looking=requestAnimationFrame(look)}
   look()
+})
+test('量縫的尺：兩次問話隔再久也不會誤報，動畫真的錯開 2 毫秒就抓得到',async t=>{
+  const p=await chapters(t,{at:1})
+  await p.waitForTimeout(400)
+  await watch(p)
+  const [old,fresh,real]=await p.evaluate(async()=>{
+    const main=document.querySelector('main'),left=c=>c.getBoundingClientRect().left,frame=()=>new Promise(requestAnimationFrame)
+    let old=0,fresh=0,real=0
+    tapAt(360);await frame();await frame()
+    const next=document.querySelector('.next'),[a,c]=[main,next].map(e=>e.getAnimations()[0])
+    await Promise.all([a.ready,c.ready])
+    for(let i=0;i<4;i++){
+      const x=left(main);for(const t=performance.now();performance.now()-t<4;);
+      old=Math.max(old,Math.abs(Math.abs(x-left(next))-390))
+      fresh=Math.max(fresh,apart())
+      await frame()
+    }
+    c.startTime+=2
+    real=apart()
+    return [old,fresh,real]
+  })
+  assert.ok(old>1,'故意隔 4 毫秒量，要重現舊尺的誤報：'+old)
+  assert.ok(fresh<1,'同一刻量是緊貼的：'+fresh)
+  assert.ok(real>1,'真的錯開要抓得到：'+real)
 })
 for(const [name,reduce] of [['滑動',false],['減少動態效果',true]])test('下一章來得慢，只會看到原頁、章名頁、正確的頁：'+name,async t=>{
   const p=await chapters(t,{at:1,wait:350})
