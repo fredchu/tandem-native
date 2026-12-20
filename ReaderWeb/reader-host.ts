@@ -7,7 +7,7 @@ const host=document.querySelector('main')!,root=document.querySelector('article'
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
 let gone=-1  // 一打開就停在沒有本文的那一章：給一頁說明，別章照樣翻得到
-let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
+let quiet=[NaN,NaN], spot=[0,0], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
@@ -30,6 +30,7 @@ function currentPos(){
   if(loading||!measurable())return lastGood
   const {item,ch}=book
   const {off,ctx,frac}=book.topPos()
+  spot=[host.scrollTop,host.scrollLeft]
   const all=overall(frac)
   const p:any={ch,off,ctx,frac,all,at:Date.now()}
   if(item.audio){
@@ -182,13 +183,28 @@ function restore(){
 function again(){
   if(document.fonts.status==='loading')void document.fonts.ready.then(()=>{if(!loading&&measurable())restore()})
 }
-let look=''
+let look='',inset=''
 function apply(style:any){
   if(layout.pagesUI.busy()){laterStyle=style;return}
   const html=document.documentElement
+  const edges=style.topInset+' '+style.bottomInset,moving=edges!==inset&&!!book&&!loading&&measurable()
+  inset=edges
+  // 剛翻完、剛捲完還沒記下的位置先記好，不然讓出空間後會回到前一頁
+  if(moving&&!(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)&&(spot[0]!==host.scrollTop||spot[1]!==host.scrollLeft)){
+    clearTimeout(timer)
+    touched=true
+    moved()
+  }
+  const edge=host.getBoundingClientRect().top
   html.dataset.theme=style.theme
   for(const [key,value] of Object.entries({fs:style.fontSize+'px',lh:String(style.lineHeight),top:style.topInset+'px',bottom:style.bottomInset+'px'}))
     html.style.setProperty('--'+key,value)
+  // 上下捲動：卡的上緣移了多少就捲多少，眼前的字留在原位。本來就在最頂端的留在頂端
+  if(moving&&book.flow==='y'&&host.scrollTop>0){
+    host.scrollTop+=host.getBoundingClientRect().top-edge
+    quiet=[host.scrollTop,host.scrollLeft]
+    previous=book.frac
+  }
   const next=style.fontSize+' '+style.lineHeight+' '+layout.apply(style.typography)
   if(book&&!loading&&next!==look){layout.pagesUI.clear();restore();again()}
   look=next

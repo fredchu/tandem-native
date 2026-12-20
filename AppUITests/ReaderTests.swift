@@ -50,21 +50,8 @@ nonisolated final class ReaderTests: XCTestCase {
         shot("reader")
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         app.webViews.firstMatch.swipeUp(velocity: .slow)
-        XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3), "往下讀，上下列要收起來")
-        shot("readerHidden")
-        // 上下列收起來時，邊緣右滑也要能返回
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
-        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '清晨散步 29' AND label CONTAINS '讀到'")).firstMatch.waitForExistence(timeout: 5), row("清晨散步 29").label)
-    }
-
-    @MainActor func testTapBringsBarsBack() async throws {
-        try await launch()
-        open("清晨散步 29")
-        app.webViews.firstMatch.swipeUp(velocity: .slow)
-        XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3))
-        app.webViews.firstMatch.swipeDown(velocity: 200)
-        XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3), "往上捲要叫回來")
+        sleep(1)
+        XCTAssertTrue(app.buttons["目錄"].isHittable, "往下捲不會收")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["目錄"].waitForNonExistence(timeout: 3), "輕點收起來")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -84,7 +71,7 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(status.waitLabel("第 1／2 章"), status.label)
         app.buttons["下一章"].tap()
         XCTAssertTrue(status.waitLabel("第 2／2 章"), status.label)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         XCTAssertTrue(row("雙語晨讀").waitForExistence(timeout: 3))
         row("雙語晨讀").tap()
         XCTAssertTrue(status.waitForExistence(timeout: 5))
@@ -100,7 +87,7 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(app.buttons["chapter.2"].waitForExistence(timeout: 3))
         app.buttons["chapter.2"].tap()
         sleep(2)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         XCTAssertTrue(row("港邊的一日").waitForExistence(timeout: 3))
         row("港邊的一日").tap()
         XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 5))
@@ -215,15 +202,15 @@ nonisolated final class ReaderTests: XCTestCase {
         for _ in 0 ..< 12 where !next.exists { app.webViews.firstMatch.swipeUp() }
         shot("readerEnd")
         XCTAssertTrue(next.waitForExistence(timeout: 3), status.exists ? status.label : "沒有狀態")
-        let here = app.navigationBars.firstMatch.identifier
+        let here = app.staticTexts["reader.number"].label
         next.tap()
         XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertNotEqual(app.navigationBars.firstMatch.identifier, here)
-        app.navigationBars.buttons.firstMatch.tap() // 返回是回清單，不是回上一篇
+        XCTAssertNotEqual(app.staticTexts["reader.number"].label, here)
+        app.buttons["返回"].tap() // 返回是回清單，不是回上一篇
         XCTAssertTrue(app.buttons["group.all"].waitForExistence(timeout: 5))
     }
 
-    // 短文：先推一點點，收起兩條列之後整篇剛好裝得下，也要給下一篇
+    // 短文：一點一點推到底，也要給下一篇
     @MainActor func testShortArticleStillOffersNext() async throws {
         try await launch()
         app.tabBars.buttons["文章"].tap()
@@ -247,7 +234,7 @@ nonisolated final class ReaderTests: XCTestCase {
         app.terminate()
         try await launch(server: "http://localhost:9", fresh: false) // 沒人在聽的埠，等於斷網
         open("巷口的書店")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -338,9 +325,8 @@ nonisolated final class ReaderTests: XCTestCase {
         open("霧中的書")
         app.webViews.firstMatch.swipeUp(velocity: .slow)
         sleep(1)
-        app.webViews.firstMatch.tap() // 叫回上下列
         XCTAssertTrue(status.waitLabel("第 1／3 章"))
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
         sleep(3)
         let before = server.writes
@@ -361,7 +347,7 @@ nonisolated final class ReaderTests: XCTestCase {
         // 下次打開再問；這次選「留在這裡」要走得掉，才送出這台的進度
         if !app.buttons["目錄"].exists { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
         XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3))
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
         row("霧中的書").tap()
         XCTAssertTrue(app.alerts.buttons["留在這裡"].waitForExistence(timeout: 10), "下次打開要再問")
@@ -384,7 +370,7 @@ nonisolated final class ReaderTests: XCTestCase {
         func back() {
             if !app.buttons["目錄"].exists { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
             XCTAssertTrue(app.buttons["目錄"].waitForExistence(timeout: 3))
-            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["返回"].tap()
             XCTAssertTrue(row("霧中的書").waitForExistence(timeout: 3))
         }
         try await launch(["-writes"], server: server.url)

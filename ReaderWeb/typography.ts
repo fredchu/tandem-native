@@ -11,7 +11,7 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
     data.vertical=options.vertical??'book'
     data.bi=options.bilingual??'both'
     pages=options.layout==='pages'
-    return JSON.stringify(options)
+    return JSON.stringify(Object.entries(options).sort()) // App 每次送來的欄位順序不一定一樣
   }
   function flow(vertical:boolean){
     if(data.vertical==='on'||(data.vertical!=='off'&&vertical))return 'vrl'

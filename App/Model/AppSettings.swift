@@ -23,6 +23,8 @@ final class AppSettings {
         var fontSize = 17.0
         var lineHeight = 1.85
         var heard: Set<String>?
+        var bottomBar: Bool?
+        var fullScreen: Bool?
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -45,6 +47,9 @@ final class AppSettings {
     var bookList: Bool { get { s.bookList } set { s.bookList = newValue } }
     var typography: ReaderTypography { get { s.typography ?? .init() } set { s.typography = newValue } }
     var fontSize: Double { get { s.fontSize } set { s.fontSize = newValue } }
+    // 閱讀畫面的上下兩列：底部那排開不開、是不是全螢幕。第一次用時兩列都在
+    var bottomBar: Bool { get { s.bottomBar ?? true } set { s.bottomBar = newValue } }
+    var fullScreen: Bool { get { s.fullScreen ?? false } set { s.fullScreen = newValue } }
     var lineHeight: Double { get { s.lineHeight } set { s.lineHeight = newValue } }
 
     // 上次是用聽的還是用讀的，決定「繼續」卡寫什麼。開始播就記下，沒在播時打開來讀就拿掉

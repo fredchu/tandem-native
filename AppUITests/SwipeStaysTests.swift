@@ -70,7 +70,7 @@ nonisolated final class SwipeStaysTests: XCTestCase {
         var seen = [percent]
         for _ in 0 ..< 3 { swipe(-1, speed); seen.append(percent) }
         XCTAssertEqual(seen, Array(Set(seen)).sorted(), "往前三次，每次要前進")
-        // 收放列會重排，頁的邊界不一定跟去程一樣，所以看每次有沒有往回、最後有沒有回到開頭
+        // 頁的邊界不一定跟去程一樣，所以看每次有沒有往回、最後有沒有回到開頭
         for n in 1 ... 3 {
             swipe(1, speed)
             stays("往回第 \(n) 次")
@@ -81,73 +81,6 @@ nonisolated final class SwipeStaysTests: XCTestCase {
         XCTAssertLessThanOrEqual(seen.last!, 1, "回到第一頁，一路是 \(seen)")
         for n in 1 ... 2 { swipe(1, speed); stays("第一頁再往右滑第 \(n) 次") }
     }
-    @MainActor private func keep(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "page-" + name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
-    @MainActor private func bars(_ orientation: UIDeviceOrientation) {
-        XCUIDevice.shared.orientation = orientation
-        defer { XCUIDevice.shared.orientation = .portrait }
-        let tag = orientation == .portrait ? "portrait" : "landscape"
-        open()
-        choose("閱讀方式", "單欄翻頁")
-        XCTAssertTrue(app.buttons["顯示設定"].exists)
-        keep(tag + "-open")
-        let card = web.frame
-        for (step, way) in [-1.0, -1, 1, 1].enumerated() {
-            swipe(way, .fast)
-            XCTAssertFalse(app.buttons["顯示設定"].exists)
-            XCTAssertEqual(web.frame, card)
-            if step == 0 { keep(tag + "-forward") }
-        }
-        keep(tag + "-turned")
-        let line = web.staticTexts.firstMatch
-        let text = line.label, frame = line.frame
-        showBars()
-        XCTAssertEqual(line.label, text)
-        XCTAssertEqual(line.frame, frame)
-        XCTAssertEqual(web.frame, card)
-        keep(tag + "-shown")
-        hideBars()
-        XCTAssertEqual(line.frame, frame)
-        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["顯示設定"].waitForExistence(timeout: 4))
-        web.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["顯示設定"].waitForNonExistence(timeout: 4))
-    }
-    @MainActor func testFixedPortrait() { bars(.portrait) }
-    @MainActor func testFixedLandscape() { bars(.landscapeLeft) }
-    @MainActor private func audioBars(_ orientation: UIDeviceOrientation) {
-        XCUIDevice.shared.orientation = orientation
-        defer { XCUIDevice.shared.orientation = .portrait }
-        continueAfterFailure = false
-        let app = self.app
-        app.launchArguments = ["-server", "http://localhost:18772", "-fresh", "-bigText", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
-        app.launch()
-        app.tabBars.buttons["聽"].tap()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日' AND label BEGINSWITH 'TND'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20))
-        row.tap()
-        XCTAssertTrue(web.staticTexts.firstMatch.waitForExistence(timeout: 15))
-        choose("閱讀方式", "單欄翻頁")
-        let play = app.buttons["reader.play"]
-        play.tap()
-        swipe(-1, .fast)
-        XCTAssertTrue(play.isHittable)
-        XCTAssertFalse(app.buttons["顯示設定"].exists)
-        XCTAssertEqual(play.label, "暫停")
-        keep(orientation == .portrait ? "portrait-playing" : "landscape-playing")
-        play.tap()
-        swipe(1, .fast)
-        XCTAssertTrue(play.isHittable)
-        XCTAssertEqual(play.label, "播放")
-        XCTAssertFalse(app.buttons["顯示設定"].exists)
-    }
-    @MainActor func testAudioPortrait() { audioBars(.portrait) }
-    @MainActor func testAudioLandscape() { audioBars(.landscapeLeft) }
-
     @MainActor func testPagesFast() { pages(.fast) }
     @MainActor func testPagesSlow() { pages(400) }
 

@@ -30,7 +30,7 @@ nonisolated final class ResumeListeningTests: XCTestCase {
         app.tabBars.buttons["聽"].tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日' AND label BEGINSWITH 'TND'")).firstMatch.tap()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 15))
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         app.tabBars.buttons["在讀"].tap()
         XCTAssertTrue(card("繼續讀").waitForExistence(timeout: 8))
     }

@@ -29,13 +29,11 @@ private struct ReaderPage: View {
     @State private var session: ReaderSession?
     @State private var failure: ReaderError?
     @State private var attempt = 0
-    @State private var bars = true
     @Environment(Playback.self) private var playback
     @Environment(\.playerSpace) private var space
     @Environment(\.openPlayer) private var openPlayer
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
-    @State private var settling = Date.distantPast
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var passage: Double? // 剛點的那一句，從第幾秒開始
     @State private var panel: ReaderPanel.Tab?
@@ -44,20 +42,14 @@ private struct ReaderPage: View {
     @State private var flow = FlowWatch()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
-    private var pinnedSound: Bool {
-        guard let item, playback.isCurrent(item.id) else { return false }
-        switch playback.phase {
-        case .playing, .paused, .interrupted, .preparing: return true
-        default: return false
-        }
-    }
-
     private var item: LibraryItem? {
         let now = store.currentID(for: id)
         return store.items.first { $0.id == now }
     }
     private var problem: ReaderError? { failure ?? session?.failure }
-    private var showsBars: Bool { bars || voiceOver || problem != nil }
+    // 上下兩列只有使用者自己能開關，捲動、翻頁、換章都不會動到。旁白開著時一直都在
+    private var showsTop: Bool { !settings.fullScreen || voiceOver || problem != nil }
+    private var showsBottom: Bool { !settings.fullScreen && settings.bottomBar || voiceOver }
     // 內文左右滑是翻頁或捲動。書本自己可能是直排，所以聽內文的；內文還沒說之前先照設定
     private var turnsSideways: Bool {
         guard problem == nil else { return false }
@@ -67,22 +59,27 @@ private struct ReaderPage: View {
     private var atEnd: Bool { session?.isReady == true && (ended && session?.chapter == (session?.chapters.count ?? 0) - 1 || (session?.overall ?? 0) >= 0.995) }
 
     var body: some View {
-            Group {
-                if let problem { ReaderProblem(id: id, error: problem, retry: retry) }
-                else { card }
+        GeometryReader { space in
+            let edge = space.safeAreaInsets.bottom
+            ZStack(alignment: .top) {
+                if let problem { ReaderProblem(id: id, error: problem, retry: retry).padding(.top, Self.top).padding(.bottom, edge) }
+                else { card(edge) }
+                if showsTop { topBar.transition(.asymmetric(insertion: .identity, removal: .opacity)) }
+                else { leaveFull }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(edges: .bottom)
+        }
+        .padding(.horizontal, 8)
         .background(palette.tape.ignoresSafeArea())
         .navigationTitle(CatNo.text(item?.no))
-        .navigationSubtitle(note)
+        // 系統的列收放時會把內文推走，所以不用，上下兩列都自己放
         .toolbarTitleDisplayMode(.inline)
-        .toolbar { toolbar }
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .toolbarVisibility(!turnsSideways && showsBars ? .visible : .hidden, for: .navigationBar, .bottomBar)
         .task(id: attempt) { await start() }
         .task(id: session?.isReady) { if let session, session.isReady { flow.watch(session.webView) } }
-        .onChange(of: turnsSideways, initial: true) { sideways = $1; bars = true }
-        .onChange(of: flow.turns) { if turnsSideways { setBars(false) } }
+        .onChange(of: turnsSideways, initial: true) { sideways = $1 }
         .onAppear { playback.reading = item?.id }
         .onDisappear {
             if let now = playback.reading, store.currentID(for: now) == store.currentID(for: id) { playback.reading = nil }
@@ -113,23 +110,27 @@ private struct ReaderPage: View {
         return out.joined(separator: " · ")
     }
 
-    private var card: some View {
-        VStack(spacing: 0) {
-            if turnsSideways { fixedTop }
-            Stripes(id: id).frame(height: 6)
-            ZStack {
-                palette.card
-                if let session {
-                    WebCard(view: session.webView).id(ObjectIdentifier(session)).opacity(session.isReady ? 1 : 0)
-                        .onChange(of: style, initial: true) { session.apply($1) }
-                }
-                if session?.isReady != true { ProgressView().tint(palette.ink3) }
+    private static let top = 60.0, bottom = 58.0
+
+    // 內文的畫面大小一直不變，上下兩列蓋在上面；讓出多少空間交給內文自己算，字和留白才會同一刻換好
+    private func card(_ edge: Double) -> some View {
+        let foot = edge > 0 ? 26.0 : 20
+        let below = showsBottom ? Self.bottom + edge : foot
+        return ZStack {
+            palette.card
+            if let session {
+                WebCard(view: session.webView).id(ObjectIdentifier(session)).opacity(session.isReady ? 1 : 0)
+                    .onChange(of: style(below), initial: true) { session.apply($1) }
             }
-            .overlay(alignment: .bottom) { speaking.padding(.bottom, 12) }
-            if turnsSideways { fixedBottom }
+            if session?.isReady != true { ProgressView().tint(palette.ink3) }
         }
-        .padding(.horizontal, 8)
-        .ignoresSafeArea(edges: turnsSideways || showsBars ? [] : .bottom)
+        .overlay(alignment: .bottom) { speaking.padding(.bottom, below + 12) }
+        .overlay(alignment: .bottom) { footLine.frame(height: foot).background(palette.tape) }
+        .overlay(alignment: .bottom) {
+            if showsBottom {
+                bottomBar.padding(.bottom, edge).background(palette.tape).transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
     }
 
     // 點了有聲音的句子，或自己捲離正在唸的地方。一次只放一顆
@@ -152,8 +153,10 @@ private struct ReaderPage: View {
         .buttonStyle(.glassProminent).tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
     }
 
-    private var style: ReaderStyle {
+    private func style(_ below: Double) -> ReaderStyle {
         var s = ReaderStyle()
+        s.topInset = showsTop ? Self.top : 0
+        s.bottomInset = below
         s.theme = palette.id.rawValue
         s.typography = settings.typography
         s.fontSize = settings.fontSize
@@ -191,119 +194,128 @@ private struct ReaderPage: View {
                 if CommandLine.arguments.contains("-readerImage"), let url = ZoomedImage.sample() { image = ZoomedImage(url: url); return }
                 #endif
                 switch tap {
-                case .blank: passage = nil; setBars(!bars)
+                case .blank: passage = nil; toggleFull()
                 case let .image(url): image = ZoomedImage(url: url)
                 case let .link(url): openURL(url)
                 }
             }
-            s.onPassage = { passage = $0; if sideways { setBars(!bars) } }
-            s.onScroll = { [weak s] way in
-                guard let s else { return }
-                if sideways {
-                    ended = way == .bottom
-                    if flow.now == "vrl" { setBars(false) }
-                } else { scrolled(way, s) }
-            }
+            s.onPassage = { passage = $0 }
+            s.onScroll = { ended = $0 == .bottom }
             session = s
         } catch { failure = error }
     }
 
-    private func scrolled(_ way: ReaderScroll, _ s: ReaderSession) {
-        switch way {
-        case .bottom: ended = true; setBars(true)
-        case .top: ended = false; setBars(true)
-        // 收放列會改變內文卡高度，剛動完的那一下不算。到底之後再往下推也不收
-        case .up where settling.timeIntervalSinceNow < 0: ended = false; setBars(true)
-        case .down where settling.timeIntervalSinceNow < 0 && !ended && bars: Task { await tuck(s) }
-        default: break
-        }
-    }
+    private func animated(_ change: () -> Void) { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18), change) }
+    private func toggleFull() { if !voiceOver { animated { settings.fullScreen.toggle() } } }
 
-    // 收起兩條列，內文卡會變高。快到底時收起來，剩下的一次全露出來，就不會再有「到底」的通知，
-    // 人會停在沒有任何按鍵的畫面。所以快到底就不收；收完再量一次，已經到底就放回來
-    private func tuck(_ s: ReaderSession) async {
-        guard await Self.left(s) > 160, bars, !ended else { return }
-        setBars(false)
-        try? await Task.sleep(for: .milliseconds(500))
-        if !bars, await Self.left(s) < 1 { ended = true; setBars(true) }
-    }
-
-    // 後面還有幾點沒看到
-    private static func left(_ s: ReaderSession) async -> Double {
-        let js = "(()=>{const m=document.querySelector('main');return document.body.dataset.flow==='vrl'?m.scrollWidth-m.clientWidth-Math.abs(m.scrollLeft):m.scrollHeight-m.clientHeight-m.scrollTop})()"
-        return (try? await s.webView.evaluateJavaScript(js)) as? Double ?? .infinity
-    }
-
-    private func setBars(_ on: Bool) {
-        guard on != bars else { return }
-        settling = .now + 0.4
-        if turnsSideways {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { bars = on }
-        } else {
-            withAnimation(.easeInOut(duration: 0.25)) { bars = on }
-        }
-    }
-
-    // 左右翻頁的上下兩列永遠佔相同高度，只切換透明度，不改 WebView 的可用範圍。
-    private var fixedTop: some View {
-        ZStack {
-            let chapter = session.flatMap { s in s.chapters.indices.contains(s.chapter) ? s.chapters[s.chapter].title : nil }
-            Text([chapter, item?.title].compactMap { $0 }.first { !$0.isEmpty } ?? "")
-                .font(.footnote).lineLimit(1).foregroundStyle(palette.tapeDim.opacity(0.6))
-                .opacity(showsBars ? 0 : 1).accessibilityHidden(true)
-            if showsBars {
-                HStack {
-                    Button("返回", systemImage: "chevron.left") { dismiss() }
-                    Spacer()
-                    VStack(spacing: 0) {
-                        Text(CatNo.text(item?.no)).font(.numeral(16))
-                        if !note.isEmpty { Text(note).font(.caption2) }
-                    }.lineLimit(1)
-                    Spacer()
-                    Button("目錄", systemImage: "list.bullet") { panel = .contents }
-                    Button("顯示設定", systemImage: "textformat.size") { panel = .display }
+    private var topBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button("返回", systemImage: "chevron.left") { dismiss() }
+                    .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(CatNo.text(item?.no)).font(.numeral(16)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("reader.number")
+                    if !note.isEmpty { Text(note).font(.caption2).lineLimit(2).minimumScaleFactor(0.8) }
                 }
-                .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
-                .transition(.opacity)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                if session != nil, problem == nil { tools }
             }
+            .frame(height: Self.top - 6)
+            Stripes(id: id).frame(height: 6)
         }
-        .foregroundStyle(palette.tapeInk).frame(height: 54)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .foregroundStyle(palette.tapeInk).background(palette.tape)
     }
 
-    private var fixedBottom: some View {
-        let visible = showsBars || pinnedSound
-        return ZStack {
-            if let session {
-                Text(ReaderStatus.words(session)).font(.numeral(14, bold: false)).lineLimit(1)
-                    .foregroundStyle(palette.tapeDim.opacity(0.6))
-                    .opacity(visible ? 0 : 1).accessibilityHidden(true)
-                if visible {
-                    HStack {
-                        if let item, item.audioDuration != nil, pinnedSound || !atEnd || next == nil {
-                            let mine = playback.isCurrent(item.id)
-                            if let space { time(item, mine).matchedTransitionSource(id: Playback.Origin.reader, in: space) }
-                            Spacer()
-                            Group { playbackButtons(item, mine) }.labelStyle(.iconOnly)
-                        } else {
-                            if session.chapters.count > 1 {
-                                Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }
-                                    .labelStyle(.iconOnly).disabled(session.chapter == 0)
-                            }
-                            Spacer()
-                            positionButton(session)
-                            Spacer()
-                            if session.chapters.count > 1 {
-                                Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }
-                                    .labelStyle(.iconOnly).disabled(session.chapter + 1 >= session.chapters.count)
-                            }
-                        }
+    private var tools: some View {
+        HStack(spacing: 0) {
+            if !voiceOver { // 旁白開著時兩列一直都在，開關沒有作用，不放
+                tool("底部按鈕", "recordingtape") { animated { settings.bottomBar.toggle() } }
+                    .opacity(settings.bottomBar ? 1 : 0.6)
+                    .overlay(alignment: .topTrailing) {
+                        if !settings.bottomBar, playing { Circle().fill(.red).frame(width: 8, height: 8).padding(8).accessibilityHidden(true) }
                     }
-                    .buttonStyle(.glass).controlSize(.large)
-                    .transition(.opacity)
+                    .accessibilityValue(settings.bottomBar ? "開" : playing ? "關，正在播放" : "關")
+                tool("全螢幕", "arrow.up.left.and.arrow.down.right", toggleFull)
+            }
+            tool("目錄", "list.bullet") { panel = .contents }
+            tool("顯示設定", "textformat.size") { panel = .display }
+        }
+        .padding(.horizontal, 4)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+    private func tool(_ name: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect) }
+            .buttonStyle(.plain).accessibilityLabel(name)
+    }
+    private var inUse: Bool {
+        guard let item, playback.isCurrent(item.id) else { return false }
+        switch playback.phase {
+        case .playing, .paused, .interrupted, .preparing: return true
+        default: return false
+        }
+    }
+    private var playing: Bool { item.map { playback.isCurrent($0.id) } == true && playback.isPlaying }
+
+    // 全螢幕時右上角那顆：畫得小、按得到的範圍大，盡量落在內文的留白裡
+    private var leaveFull: some View {
+        Button { toggleFull() } label: {
+            Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.tapeInk).frame(width: 28, height: 28).background(palette.tape, in: .circle).opacity(0.55)
+                .frame(width: 44, height: 44, alignment: .topTrailing).contentShape(.rect)
+        }
+        .buttonStyle(.plain).padding(4).frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityLabel("離開全螢幕")
+    }
+
+    // 底部收起來時只剩這條：進度線加一行小字，不能點
+    private var footLine: some View {
+        VStack(spacing: 0) {
+            if let session, session.isReady {
+                ProgressLine(value: session.overall).frame(height: 2)
+                HStack {
+                    if let item, item.audioDuration != nil, playback.isCurrent(item.id) {
+                        Text(Playback.clock(playback.elapsed) + "／" + Playback.clock(item.audioDuration ?? 0))
+                    } else if session.chapters.count > 1 { Text("第 \(session.chapter + 1)／\(session.chapters.count) 章") }
+                    Spacer()
+                    Text("\(Int((session.overall * 100).rounded()))%")
+                }
+                .font(.system(size: 12, weight: .medium)).monospacedDigit().lineLimit(1).foregroundStyle(palette.tapeDim)
+                .padding(.horizontal, 22).frame(maxHeight: .infinity) // 讓開螢幕的圓角
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("reader.foot").accessibilityHidden(showsBottom)
+        .allowsHitTesting(false)
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            if let session {
+                if let item, item.audioDuration != nil, inUse || !atEnd || next == nil {
+                    let mine = playback.isCurrent(item.id)
+                    if let space { time(item, mine).matchedTransitionSource(id: Playback.Origin.reader, in: space) }
+                    Spacer()
+                    Group { playbackButtons(item, mine) }.labelStyle(.iconOnly)
+                } else {
+                    if session.chapters.count > 1 {
+                        Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }
+                            .labelStyle(.iconOnly).disabled(session.chapter == 0)
+                    }
+                    Spacer()
+                    positionButton(session)
+                    Spacer()
+                    if session.chapters.count > 1 {
+                        Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }
+                            .labelStyle(.iconOnly).disabled(session.chapter + 1 >= session.chapters.count)
+                    }
                 }
             }
         }
-        .foregroundStyle(palette.tapeInk).frame(height: 58)
+        .buttonStyle(.glass).controlSize(.large)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .foregroundStyle(palette.tapeInk).frame(maxWidth: .infinity).frame(height: Self.bottom)
     }
 
     @ViewBuilder private func playbackButtons(_ item: LibraryItem, _ mine: Bool) -> some View {
@@ -324,32 +336,6 @@ private struct ReaderPage: View {
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if !turnsSideways, let session, problem == nil {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("目錄", systemImage: "list.bullet") { panel = .contents }
-                Button("顯示設定", systemImage: "textformat.size") { panel = .display }
-            }
-            if let item, item.audioDuration != nil, !(atEnd && !playback.isPlaying && next != nil) {
-                sound(item)
-            } else {
-                pages(session)
-            }
-        }
-    }
-
-    // 有聲音：捲盤加時間（點了打開「正在聽」），右邊三顆鍵
-    @ToolbarContentBuilder private func sound(_ item: LibraryItem) -> some ToolbarContent {
-        let mine = playback.isCurrent(item.id)
-        if let space {
-            ToolbarItem(placement: .bottomBar) { time(item, mine) }.matchedTransitionSource(id: Playback.Origin.reader, in: space)
-        }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItemGroup(placement: .bottomBar) {
-            playbackButtons(item, mine)
-        }
-    }
-
     private func time(_ item: LibraryItem, _ mine: Bool) -> some View {
         Button {
             if !mine { playback.play(item) }
@@ -362,24 +348,6 @@ private struct ReaderPage: View {
             }.padding(.horizontal, 4)
         }
         .accessibilityLabel("正在聽").accessibilityIdentifier("reader.sound")
-    }
-
-    @ToolbarContentBuilder private func pages(_ session: ReaderSession) -> some ToolbarContent {
-            if session.chapters.count > 1 {
-                ToolbarItem(placement: .bottomBar) {
-                    Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }.disabled(session.chapter == 0)
-                }
-            }
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                positionButton(session)
-            }
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            if session.chapters.count > 1 {
-                ToolbarItem(placement: .bottomBar) {
-                    Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }.disabled(session.chapter + 1 >= session.chapters.count)
-                }
-            }
     }
 }
 
@@ -408,21 +376,19 @@ private struct ReaderStatus: View {
 // 內文現在怎麼排：y 上下捲，page 翻頁，vrl 直排
 @Observable private final class FlowWatch: NSObject, WKScriptMessageHandler {
     var now: String?
-    var turns = 0
     func watch(_ view: WKWebView) {
         let controller = view.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "flow", contentWorld: .defaultClient)
         controller.add(self, contentWorld: .defaultClient, name: "flow")
-        let js = "(()=>{const tell=()=>webkit.messageHandlers.flow.postMessage(document.body.dataset.flow);document.querySelector('main').addEventListener('pageTurn',()=>webkit.messageHandlers.flow.postMessage('turned'));new MutationObserver(tell).observe(document.body,{attributeFilter:['data-flow']});tell()})()"
+        let js = "(()=>{const tell=()=>webkit.messageHandlers.flow.postMessage(document.body.dataset.flow);new MutationObserver(tell).observe(document.body,{attributeFilter:['data-flow']});tell()})()"
         view.evaluateJavaScript(js, in: nil, in: .defaultClient)
     }
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.body as? String == "turned" { turns += 1 }
-        else { now = message.body as? String }
+        now = message.body as? String
     }
 }
 
-// 導覽列收起來時，系統會連邊緣右滑返回一起關掉；這裡讓它留著。
+// 導覽列收起來時，系統會把右滑返回一起關掉；這裡讓它留著。
 // iOS 26 起從內文任何地方右滑都會返回，跟左右翻頁搶，所以左右翻頁時關掉那一個，只留邊緣的
 private struct KeepsSwipeBack: UIViewControllerRepresentable {
     let sideways: Bool
@@ -434,6 +400,7 @@ private struct KeepsSwipeBack: UIViewControllerRepresentable {
         private weak var gesture: UIGestureRecognizer?
         private weak var original: UIGestureRecognizerDelegate?
         private weak var anywhere: UIGestureRecognizer?
+        private weak var anywhereOriginal: UIGestureRecognizerDelegate?
         private func apply() { anywhere?.isEnabled = !sideways }
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
@@ -441,13 +408,25 @@ private struct KeepsSwipeBack: UIViewControllerRepresentable {
             gesture = g; original = g.delegate
             g.delegate = self
             anywhere = navigationController?.interactiveContentPopGestureRecognizer
+            anywhereOriginal = anywhere?.delegate
+            anywhere?.delegate = self
             apply()
+        }
+        // 從搜尋進來時，搜尋框收起的同時系統會把導覽列又放出來，這裡再收一次
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            navigationController?.setNavigationBarHidden(true, animated: false)
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            navigationController?.setNavigationBarHidden(true, animated: false)
         }
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             gesture?.delegate = original
             gesture = nil
             anywhere?.isEnabled = true
+            anywhere?.delegate = anywhereOriginal
             anywhere = nil
         }
         func gestureRecognizerShouldBegin(_: UIGestureRecognizer) -> Bool {

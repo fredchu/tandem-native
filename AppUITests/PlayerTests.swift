@@ -180,7 +180,7 @@ nonisolated final class PlayerTests: XCTestCase {
         XCTAssertTrue(playKey.waitForNonExistence(timeout: 3))
         XCTAssertTrue(play.isHittable)
         XCTAssertFalse(app.buttons["mini.open"].exists && app.buttons["mini.open"].isHittable)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         XCTAssertTrue(app.buttons["mini.open"].waitForExistence(timeout: 3), "離開閱讀，迷你播放器要回來")
     }
 

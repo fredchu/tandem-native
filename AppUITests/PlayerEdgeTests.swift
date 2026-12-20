@@ -122,7 +122,7 @@ nonisolated final class PlayerEdgeTests: XCTestCase {
         sleep(2)
         app.activate() // 回到前景會更新書目
         sleep(8)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["返回"].tap()
         sleep(3)
         shot("mini-after-new-version")
         let there = app.buttons["mini.open"].exists
