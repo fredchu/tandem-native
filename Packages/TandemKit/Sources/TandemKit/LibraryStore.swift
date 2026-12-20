@@ -225,19 +225,21 @@ public final class LibraryStore {
     let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
     let last: Date? = try Self.readable { try db.read("sync") }
     try annotations.load(db)
-    // 舊待送位置的基準無法還原。從零重新核對，已有不同位置就先問。
+    // 舊待送位置的基準無法還原。跟上次看到的遠端同一處，就從那筆算起；不然從零重新核對，位置不同就先問。
     var upgraded = original
     var migrated = [Record]()
     for i in upgraded.indices where upgraded[i].baseAt != nil && upgraded[i].baseVerified != true {
       var row = upgraded[i]
       row.baseAt = 0
       row.baseVerified = true
-      if let here = row.local, let there = row.entry.progress, row.conflict == nil,
-        !there.samePlace(here) { row.conflict = there }
+      if let here = row.local, let there = row.entry.progress {
+        if there.samePlace(here) { row.baseAt = there.at } else { row.conflict = row.conflict ?? there }
+      }
       upgraded[i] = row
       migrated.append(row)
     }
-    if !migrated.isEmpty { try db.save(migrated) }
+    // 空間滿了存不進去也要打得開。手機裡還是舊的，下次打開會再改一次。
+    if !migrated.isEmpty { try? db.save(migrated) }
     let rows = upgraded
     disk = db
     reopenTries = 0
@@ -416,6 +418,7 @@ public final class LibraryStore {
           row.local = p
           row.baseAt = old.baseAt
           row.baseVerified = old.baseVerified
+          row.sent = old.sent
           row.conflict = old.conflict
           row.dead = old.dead
           old.local = nil

@@ -6,6 +6,8 @@ struct MarkWrite: Codable, Sendable {
   var delete = false
   // 畫的當下是哪一版。伺服器看到舊編號才會重新對位置，所以換版後仍照原編號送。
   var origin: String?
+  // 清單自己記了座標是不是舊的。試用版存的沒有這個欄位，只能從 origin 回推。
+  var tracked: Bool?
   var sending: ReaderMark {
     var mark = mark
     mark.item = origin ?? mark.item
@@ -72,9 +74,9 @@ extension LibraryStore {
     if let list = annotations.lists[id] { return list }
     guard let disk else { throw ReaderError.unreadable }
     guard var marks: [ReaderMark] = try disk.read("marks/" + id) else { return nil }
-    // 試用版已經搬過的待送畫線，仍可從送出用的原編號辨認。
+    // 試用版已經搬過的待送畫線，仍可從送出用的原編號辨認。新版存的看清單就好，伺服器可能已經對好了。
     let queue = annotations.queue
-    for op in queue.pending + queue.failed where op.mark.item == id && op.origin != nil {
+    for op in queue.pending + queue.failed where op.mark.item == id && op.origin != nil && op.tracked != true {
       if let i = marks.firstIndex(where: { $0.id == op.mark.id && $0.alignmentSource == nil }) {
         marks[i].alignmentSource = op.origin
       }
@@ -120,6 +122,7 @@ extension LibraryStore {
     let shown = op.mark, id = currentID(for: shown.item)
     var queue = annotations.queue
     op.origin = shown.alignmentSource
+    op.tracked = true
     if id != shown.item {
       op.origin = op.origin ?? shown.item
       op.mark.alignmentSource = op.origin
@@ -211,10 +214,12 @@ extension LibraryStore {
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
         queue.pending[i].origin = queue.pending[i].origin ?? source
+        queue.pending[i].tracked = true
         queue.pending[i].mark.item = id
       }
       for i in queue.failed.indices where queue.failed[i].mark.item == source {
         queue.failed[i].origin = queue.failed[i].origin ?? source
+        queue.failed[i].tracked = true
         queue.failed[i].mark.item = id
       }
       var list: [ReaderMark]

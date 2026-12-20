@@ -40,9 +40,13 @@ public final class ReaderSession {
   @ObservationIgnored private var style: ReaderStyle?
   @ObservationIgnored private var asked: (script: String, arguments: [String: Any])?
   @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
-  private struct FailedSave { let local: Position?; let base: Int64 }
+  private struct FailedSave { let local: Position? }
   @ObservationIgnored private var failedSave: FailedSave?
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
+  // 畫面停在伺服器那一筆時，它的時間。之後才知道的更新位置，要等畫面真的移過去才算看過。
+  @ObservationIgnored private(set) var seen: Int64 = 0
+  @ObservationIgnored private var late: Position?  // 內文還沒好就問到的位置，好了再去
+  @ObservationIgnored private var trips = 0  // 使用者要求去別處的次數
   @ObservationIgnored private var lastPush = Date.distantPast
   @ObservationIgnored private var watchdog: Task<Void, Never>?
   @ObservationIgnored private var attempts = 0
@@ -74,6 +78,7 @@ public final class ReaderSession {
     // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
     let remote = row.entry.progress
     let full = book.detail.progress?.at == remote?.at ? book.detail.progress : nil
+    if row.local == nil { seen = remote?.at ?? 0 }
     position = complete(row.local ?? (remote?.off == nil ? full ?? remote : remote))
     if let here = store.playback.place(in: item.id) { position = here }  // 正在播：直接開在正在唸的句子
     chapter = min(max(0, position?.ch ?? 0), max(0, chapters.count - 1))
@@ -227,8 +232,9 @@ public final class ReaderSession {
         #endif
         paintMarks()
         store?.playback.tellReader(again: true)
-        if let asked { call(asked.script, asked.arguments) }
+        if let asked { call(asked.script, asked.arguments) } else if let late { refine(late) }
         asked = nil
+        late = nil
         if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
@@ -254,7 +260,7 @@ public final class ReaderSession {
       chapter = p.ch
       show(overall: p.all ?? 0)
       if message["user"] as? Bool == true {
-        if failedSave?.local != store?.records[id]?.local { failedSave = nil }
+        failedSave = nil  // 使用者已經移到新位置
         moved = true
         save()
         // 停下來就存本機；送出去最多二十秒一次，離開時再送一次。
@@ -309,17 +315,15 @@ public final class ReaderSession {
       moved = false  // 補存前已有其他寫入，保留後來的進度
       return
     }
+    failedSave = nil
     if store.playback.owns(id) {
-      failedSave = nil
       moved = false  // 播放器負責進度，暫停後也不要補寫這次捲動
       return
     }
-    let base = failedSave?.base ?? store.records[id]?.entry.progress?.at ?? 0
-    guard store.read(id, position, observedAt: base) else {
-      failedSave = FailedSave(local: local, base: base)
+    guard store.read(id, position, observedAt: seen) else {
+      failedSave = FailedSave(local: local)
       return
     }
-    failedSave = nil
     moved = false
     store.playback.follow(id, position)
   }
@@ -342,13 +346,25 @@ public final class ReaderSession {
 
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
   func refine(_ p: Position) {
-    guard !moved, store?.records[id]?.local == nil, p != position, store?.playback.owns(id) != true else { return }
+    guard !moved, store?.records[id]?.local == nil, store?.playback.owns(id) != true else { return }
+    if p == position {
+      if isReady { seen = max(seen, p.at) }  // 已經在那裡了
+      return
+    }
     if lacks(p.ch) {
       Task { if await bring(p.ch) == nil, !closed, !lacks(p.ch) { refine(p) } }
       return
     }
     position = p
-    if isReady { call("await reader.jump(pos.ch, pos, null, false)", ["pos": json(p)]) }
+    guard isReady else { late = p; return }
+    // 到了才算看過。路上使用者自己要去別處，就不算。
+    let (trip, arguments) = (trips, ["pos": json(p)])
+    Task { [weak self, webView] in
+      let arrived = try? await webView.callAsyncJavaScript(
+        "await reader.jump(pos.ch, pos, null, false); return true", arguments: arguments, contentWorld: .page)
+      guard let self, arrived as? Bool == true, trip == trips else { return }
+      seen = max(seen, p.at)
+    }
   }
 
   // 書目只給章與全書百分比時，換算成章內比例。
@@ -380,6 +396,7 @@ public final class ReaderSession {
 
   // 使用者要去某個地方。內文還沒好就先記著最後一次，好了再去。
   func ask(_ script: String, _ arguments: [String: Any]) {
+    trips += 1
     if isReady { call(script, arguments) } else { asked = (script, arguments) }
   }
   func call(_ script: String, _ arguments: [String: Any]) {
@@ -481,10 +498,10 @@ extension LibraryStore {
   @discardableResult func read(_ id: String, _ position: Position, observedAt: Int64? = nil) -> Bool {
     guard disk != nil, records[id] != nil else { return false }
     return update(id) { row in
-      // 第一次存失敗後才看到的新進度，不能拿來授權覆寫。衝突和補存一起落盤。
-      let base = row.baseAt ?? observedAt ?? row.entry.progress?.at ?? 0
+      // 開始讀之後才知道的新進度，不能拿來授權覆寫。衝突和這次的位置一起落盤。自己送過的不算別台。
+      let base = row.known(observedAt)
       if let remote = row.entry.progress, remote.at > base, row.conflict == nil,
-        !remote.samePlace(position) { row.conflict = remote }
+        row.sent?.contains(remote.at) != true, !remote.samePlace(position) { row.conflict = remote }
       row.baseAt = base
       row.baseVerified = true
       row.local = position
