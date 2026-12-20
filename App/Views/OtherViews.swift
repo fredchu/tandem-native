@@ -16,8 +16,8 @@ struct HomeView: View {
                 if let top = reading.first {
                     let listens = top.audioDuration != nil && settings.heard(top.id)
                     Group {
-                        if listens { Button { playback.play(top) } label: { ResumeCard(item: top, listens: true, chapter: chapter(of: top)) }.buttonStyle(.plain) }
-                        else { NavigationLink(value: top.id) { ResumeCard(item: top, chapter: chapter(of: top)) }.navigationLinkIndicatorVisibility(.hidden) }
+                        if listens { Button { playback.play(top) } label: { CurrentCard(item: top, listens: true) }.buttonStyle(.plain) }
+                        else { NavigationLink(value: top.id) { CurrentCard(item: top) }.navigationLinkIndicatorVisibility(.hidden) }
                     }
                         .contextMenu { if listens { Button("看全文", systemImage: "doc.text") { playback.fullText = top.id } } }
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16))
@@ -41,12 +41,6 @@ struct HomeView: View {
         .sheet(isPresented: $showsSettings) { SettingsView() }
     }
 
-    // 章名只有正在播的那一項才知道；其他的就寫第幾章
-    private func chapter(of item: LibraryItem) -> String? {
-        guard item.chapters > 1, playback.isCurrent(item.id) else { return item.chapterLine }
-        return playback.chapter(at: playback.elapsed)?.title ?? item.chapterLine
-    }
-
     @ViewBuilder private func rows(_ title: String, _ items: [LibraryItem]) -> some View {
         if !items.isEmpty {
             Section {
@@ -58,6 +52,19 @@ struct HomeView: View {
                 }
             } header: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white).tapeHeader() }
         }
+    }
+}
+
+// 獨立出來：播放時秒數每秒變四次，只有這裡看它，整張清單才不會跟著重算
+private struct CurrentCard: View {
+    let item: LibraryItem
+    var listens = false
+    @Environment(Playback.self) private var playback
+    var body: some View { ResumeCard(item: item, listens: listens, chapter: chapter) }
+    // 章名只有正在播的那一項才知道；其他的就寫第幾章
+    private var chapter: String? {
+        guard item.chapters > 1, playback.isCurrent(item.id) else { return item.chapterLine }
+        return playback.chapter(at: playback.elapsed)?.title ?? item.chapterLine
     }
 }
 
@@ -307,8 +314,8 @@ struct SettingsView: View {
                         footer: { Text("拿到網址的人不用登入就能看。") }
                 }
                 if store.status.unreadableItems > 0 {
-                    Section { LabeledContent("看不懂的", value: "\(store.status.unreadableItems) 項") }
-                        footer: { Text("這一版看不懂這幾項，先跳過，其他照常更新。手機裡原本存好的都還在。") }
+                    Section { LabeledContent("這一版打不開的", value: "\(store.status.unreadableItems) 項") }
+                        footer: { Text("先跳過這幾項，其他照常更新。手機裡原本存好的都還在。") }
                 }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }
             }.listRowBackground(palette.tape2) }

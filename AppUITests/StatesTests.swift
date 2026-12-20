@@ -152,7 +152,7 @@ nonisolated final class StatesTests: XCTestCase {
         func seen(_ part: String) -> Bool { let e = find(part); return e.exists && app.windows.firstMatch.frame.contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) }
         for _ in 0..<6 where !seen("原本存好的都還在") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
         shot("stateUnreadable")
-        XCTAssertTrue(find("看不懂的").exists, app.debugDescription)
+        XCTAssertTrue(find("這一版打不開的").exists, app.debugDescription)
         XCTAssertTrue(find("3 項").exists, app.debugDescription)
         XCTAssertTrue(seen("原本存好的都還在"), app.debugDescription)
         app.terminate()
@@ -160,6 +160,6 @@ nonisolated final class StatesTests: XCTestCase {
         app.buttons["設定"].tap()
         for _ in 0..<6 where !seen("版本") { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
         XCTAssertTrue(seen("版本"), app.debugDescription)
-        XCTAssertFalse(find("看不懂的").exists)
+        XCTAssertFalse(find("這一版打不開的").exists)
     }
 }
