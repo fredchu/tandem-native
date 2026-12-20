@@ -62,9 +62,13 @@ public final class PlaybackController {
   /// 從指定秒數播，例如「從這段開始唸」。
   public func play(_ id: String, at seconds: Double?) {
     let id = store?.currentID(for: id) ?? id
-    if itemID != id { take(id) }
+    if itemID != id { take(id, fromHere: seconds != nil) }
     guard itemID == id else { return }
-    if let seconds { go(to: seconds) }
+    if let seconds {
+      // 已在播放器裡的文章也可能剛在閱讀畫面看過新版進度。
+      seen = max(seen, store?.session(of: id)?.seen ?? 0)
+      go(to: seconds)
+    }
     if opened, trouble == nil {
       if let s = core.play() { start(s) }
       apply()
@@ -119,6 +123,7 @@ public final class PlaybackController {
   @ObservationIgnored private(set) var isLocal = false
   @ObservationIgnored private var want: Double?  // 還沒開檔時，使用者指定的秒數
   @ObservationIgnored private var job = 0  // 換一項或重新開檔就加一，舊工作回來時作廢
+  @ObservationIgnored private var seen: Int64 = 0  // 聲音停到某一台的位置時，那筆的時間。之後才知道的不算看過
   @ObservationIgnored private var sampledSeconds = 0.0
   @ObservationIgnored private var lastAttempt = Date.distantPast
   @ObservationIgnored private var pushed = Date.distantPast
@@ -158,7 +163,7 @@ public final class PlaybackController {
     watchdog = nil
   }
   // 換成這一項，先把畫面看得到的填上，還不開檔。
-  private func take(_ id: String) {
+  private func take(_ id: String, fromHere: Bool = false) {
     let item = preview?.items.first { $0.id == id } ?? store?.records[id]?.item
     guard let item else { return }
     leave()
@@ -168,7 +173,12 @@ public final class PlaybackController {
       (lines, chapters) = preview.load(item)
       move(to: duration * (item.progress ?? 0))
     } else if let row = store?.records[id] {
-      move(to: start(of: row.item, place(row)))
+      if fromHere {
+        // 直接跳指定秒數，不沿用上一篇或書目上的時間。
+        seen = 0
+      } else {
+        move(to: resume(row))
+      }
       refresh(row)
     }
     remember()
@@ -176,6 +186,12 @@ public final class PlaybackController {
   private func place(_ row: Record) -> Position? {
     let remote = row.entry.progress
     return row.baseAt == nil && (remote?.at ?? 0) > (row.local?.at ?? 0) ? remote : row.local ?? remote
+  }
+  // 從上次的地方接。接的是伺服器那筆，就記下它的時間。
+  private func resume(_ row: Record) -> Double {
+    let p = place(row)
+    seen = p == row.entry.progress ? p?.at ?? 0 : 0
+    return start(of: row.item, p)
   }
   // 從上次的位置換算成秒。讀完的從頭。
   private func start(of item: LibraryItem, _ p: Position?) -> Double {
@@ -210,7 +226,7 @@ public final class PlaybackController {
         adopt(sound)
         await store.newest(id)
         guard mine == job, let row = store.records[id] else { return }
-        let t = want ?? start(of: row.item, place(row))
+        let t = want ?? resume(row)
         let file = store.audioFile(id, sound.url)
         guard let url = file ?? store.streamURL(sound.url) else { throw ReaderError.unreadable }
         isLocal = file != nil
@@ -228,7 +244,7 @@ public final class PlaybackController {
     chapterIndex = nil
     move(to: elapsed)
     if let id = itemID, let row = store?.records[id] {
-      if want == nil, !opened { move(to: start(of: row.item, place(row))) }
+      if want == nil, !opened { move(to: resume(row)) }
       refresh(row)
     }
   }
@@ -443,7 +459,7 @@ public final class PlaybackController {
     if duration > 0 { p.all = min(1, elapsed / duration) }
     if let cue, here?.cue == cue.id { (p.off, p.ctx, p.frac) = (here?.off, here?.ctx, here?.frac) }
     lastAttempt = .now
-    if store.read(id, p) { sampledSeconds = elapsed }
+    if store.read(id, p, observedAt: seen) { sampledSeconds = elapsed }
   }
   /// 手上這一項在伺服器換了新版：改認新的編號，畫面才找得到它。聲音照舊，不打斷。
   func moveOn() {

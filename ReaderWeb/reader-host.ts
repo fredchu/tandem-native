@@ -56,6 +56,7 @@ function hush(){
   inner=[root.offsetWidth,root.offsetHeight]
   previous=book.frac
 }
+let found=true  // 上一次定位有沒有真的找到地方
 function place(pos:any){
   const el=pos?.anchor&&root.querySelector(`[id="${CSS.escape(pos.anchor)}"]`)
   const range=pos?.cue!=null&&book.hasCue(pos.cue)?book.highlight(pos.cue):null
@@ -67,6 +68,7 @@ function place(pos:any){
   else if(pos?.off!=null)book.scrollToOff(pos.off)
   else if(range)book.scrollToRange(range,'center',false)
   else if(pos?.frac!=null)book.frac=pos.frac
+  found=!pos||!!el||pos.off!=null||!!range||pos.frac!=null
   pin()
   hush()
 }
@@ -201,8 +203,10 @@ async function jump(n:number,pos:any,anchor?:string|null,user=true){
     touched=false
     place(to)
   }
-  else if(!await openAt(n,to))return
+  // 同一章也可能有兩個目的地。被後一次換章取代時，不能只憑章號判定已到達。
+  else if(!await openAt(n,to))return false
   post({position:currentPos(),length,user})
+  return found
 }
 // 目前的字，不帶聲音段落，免得重排時把底色畫到別句
 const here=()=>({...lastGood,cue:null})
@@ -255,7 +259,7 @@ function apply(style:any){
     for(let i=0;early&&i<50&&!measurable();i++)await sleep(10)
     gone=-1
     book=new Book(item,host,root,document.querySelector('#styles')!,null,n=>n===gone?missing:`/api/doc/${item.id}/${n}`)
-    book.marks=marks
+    marksUI.setMarks(marks)
     if(item.settings?.s2t??item.simplified)book.s2t=await getS2T()
     await book.loadCues()
     if(await openAt(Math.max(0,Math.min(pos?.ch??0,book.chapterCount-1)),pos))post({position:currentPos(),length})
@@ -263,7 +267,8 @@ function apply(style:any){
   ...marksUI,...voice.api,
   convert:layout.convert,
   async jump(n:number,pos:any,anchor?:string|null,user=true){
-    if(pos||anchor||!await layout.pagesUI.go(n))await jump(n,pos,anchor,user)
+    if(!pos&&!anchor&&await layout.pagesUI.go(n))return true
+    return jump(n,pos,anchor,user)
   },
   apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位

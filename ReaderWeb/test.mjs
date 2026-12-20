@@ -768,3 +768,18 @@ for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['�
   assert.equal(await p.evaluate(()=>blank),0)
   await p.waitForFunction(()=>[...document.images].every(i=>i.naturalWidth&&!i.hasAttribute('data-held')),null,{timeout:5000})
 })
+test('換版只標唯一吻合的原文，重複和消失的引文不畫',async t=>{
+  const p=await page(t,read('reader.js'))
+  const {items}=await (await fetch(base+'/api/library')).json()
+  const item=await (await fetch(base+'/api/item/'+items.find(i=>i.kind==='md').id)).json()
+  const actual=await p.evaluate(async item=>{
+    window.fetch=async()=>Response.json({html:'<p>插在前面</p><p>原文甲乙原文</p>'})
+    const marks=['甲乙','原文','消失'].map((quote,i)=>({id:String(i),ch:0,start:0,end:2,quote,alignmentSource:'舊版',note:'保留'}))
+    await reader.start(item,marks,null)
+    const text=()=>[...CSS.highlights.get('note')].map(r=>r.toString())
+    const initial=text()
+    reader.setMarks(marks)
+    return [initial,text()]
+  },item)
+  assert.deepEqual(actual,[['甲乙'],['甲乙']])
+})

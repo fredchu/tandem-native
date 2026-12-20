@@ -1,7 +1,7 @@
 import {pager} from './pager'
 import {getS2T,type Book} from './upstream/src/reader/engine'
 
-export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<void>,
+export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<boolean>,
   openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean,changed:()=>void,
   settled:(root:HTMLElement)=>Promise<unknown>,speaking:()=>number){
   const data=document.body.dataset

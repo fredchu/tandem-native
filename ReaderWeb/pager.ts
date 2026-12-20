@@ -3,7 +3,7 @@ import {rangeOf} from './upstream/src/reader/textindex'
 import {stage,type Slot} from './stage'
 
 // 一張不接受操作的預覽卡。原卡直到翻完才捲動，取消時進度、選字與跟讀都留在原位。
-export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=>Promise<void>,
+export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=>Promise<boolean>,
   loading:()=>boolean,changed:()=>void,flow:(vertical:boolean)=>string,
   settled:(root:HTMLElement)=>Promise<unknown>,speaking:()=>number){
   const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)')

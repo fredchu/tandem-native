@@ -80,6 +80,7 @@ struct Record: Codable, Sendable, Equatable {
   var firstSeen: Date
   var visible = true, pinned = false
   var local: Position?, conflict: Position?, baseAt: Int64?, verifying: Position?
+  var baseVerified: Bool?  // 試用版沒有這個欄位，補存時可能誤用較晚的遠端時間
   var dead = false
   var sent: [Int64]?  // 已試著送出、還沒確認的時間戳；伺服器上看到它們就是自己送的
   var successor: String?
@@ -118,6 +119,14 @@ struct Record: Codable, Sendable, Equatable {
 }
 
 extension Record {
+  // 這台已經知道伺服器到哪個時間為止。比這晚、位置又不同的，是別台讀的，要先問。
+  // seen：畫面開始時（或後來真的移過去時）看到的遠端時間。還沒有本機進度時只能靠它。
+  func known(_ seen: Int64?) -> Int64 {
+    if let baseAt { return baseAt }
+    guard let local else { return seen ?? entry.progress?.at ?? 0 }
+    let same = entry.progress.flatMap { $0.samePlace(local) ? $0.at : nil }
+    return max(local.at, same ?? 0, seen ?? 0)
+  }
   // 舊紀錄的外站圖網址找到了。
   mutating func learn(_ pictures: Set<String>) {
     bundle?.pictures.formUnion(pictures)

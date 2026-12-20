@@ -6,9 +6,12 @@ struct MarkWrite: Codable, Sendable {
   var delete = false
   // 畫的當下是哪一版。伺服器看到舊編號才會重新對位置，所以換版後仍照原編號送。
   var origin: String?
+  // 清單自己記了座標是不是舊的。試用版存的沒有這個欄位，只能從 origin 回推。
+  var tracked: Bool?
   var sending: ReaderMark {
     var mark = mark
     mark.item = origin ?? mark.item
+    mark.alignmentSource = nil
     return mark
   }
 
@@ -52,6 +55,17 @@ struct MarkQueue: Codable, Sendable {
 extension LibraryStore {
   public func marks(for id: String) -> [ReaderMark] {
     // 只供畫面顯示，寫入一律用會傳回錯誤的讀取路徑。
+    let placements = readers[id]?.session?.placements ?? [:]
+    return marksForPage(id).map { mark in
+      guard mark.alignmentSource != nil, let start = placements[mark.id], start >= 0,
+        mark.start >= 0, mark.end > mark.start, mark.end - mark.start <= Int.max - start else { return mark }
+      return ReaderMark(id: mark.id, item: id, ch: mark.ch, start: start,
+        end: start + (mark.end - mark.start), quote: mark.quote, note: mark.note,
+        color: mark.color, updated: mark.updated)
+    }
+  }
+
+  func marksForPage(_ id: String) -> [ReaderMark] {
     (try? savedMarks(id)) ?? []
   }
 
@@ -59,7 +73,15 @@ extension LibraryStore {
   private func savedMarks(_ id: String) throws -> [ReaderMark]? {
     if let list = annotations.lists[id] { return list }
     guard let disk else { throw ReaderError.unreadable }
-    return try disk.read("marks/" + id)
+    guard var marks: [ReaderMark] = try disk.read("marks/" + id) else { return nil }
+    // 試用版已經搬過的待送畫線，仍可從送出用的原編號辨認。新版存的看清單就好，伺服器可能已經對好了。
+    let queue = annotations.queue
+    for op in queue.pending + queue.failed where op.mark.item == id && op.origin != nil && op.tracked != true {
+      if let i = marks.firstIndex(where: { $0.id == op.mark.id && $0.alignmentSource == nil }) {
+        marks[i].alignmentSource = op.origin
+      }
+    }
+    return marks
   }
 
   private func localMarks(_ id: String) throws -> [ReaderMark] {
@@ -99,9 +121,11 @@ extension LibraryStore {
     var op = op
     let shown = op.mark, id = currentID(for: shown.item)
     var queue = annotations.queue
-    op.origin = (queue.pending + queue.failed).first { $0.mark.id == shown.id }?.origin
+    op.origin = shown.alignmentSource
+    op.tracked = true
     if id != shown.item {
       op.origin = op.origin ?? shown.item
+      op.mark.alignmentSource = op.origin
       op.mark.item = id
     }
     queue.pending.append(op)
@@ -158,6 +182,7 @@ extension LibraryStore {
       guard revision == annotations.revisions[id], annotations.conversions[id] ?? convert == convert else { return }
       let rows = try JSONDecoder().decode(Rows<ReaderMark>.self, from: data)
       var list = rows.good
+      for i in list.indices { list[i].alignmentSource = nil }  // 原編號只採信本機紀錄
       guard list.allSatisfy({ $0.item == id }), Set(list.map(\.id)).count == list.count else { return }
       // 送不出去的資料也保留在手機。以目前本機結果為準，避免舊的刪除或編輯復活。
       let queue = annotations.queue
@@ -189,10 +214,12 @@ extension LibraryStore {
         || queue.failed.contains(where: { $0.mark.item == source }) else { continue }
       for i in queue.pending.indices where queue.pending[i].mark.item == source {
         queue.pending[i].origin = queue.pending[i].origin ?? source
+        queue.pending[i].tracked = true
         queue.pending[i].mark.item = id
       }
       for i in queue.failed.indices where queue.failed[i].mark.item == source {
         queue.failed[i].origin = queue.failed[i].origin ?? source
+        queue.failed[i].tracked = true
         queue.failed[i].mark.item = id
       }
       var list: [ReaderMark]
@@ -202,6 +229,7 @@ extension LibraryStore {
       }
       let known = Set(list.map(\.id))
       for var mark in previous where !known.contains(mark.id) {
+        mark.alignmentSource = mark.alignmentSource ?? source
         mark.item = id
         list.append(mark)
       }
@@ -218,7 +246,11 @@ extension LibraryStore {
         aligned.updated = op.mark.updated
         return aligned
       }
-      list += latest.values.filter { !$0.delete }.map(\.mark)
+      for op in latest.values where !op.delete {
+        var mark = op.mark
+        mark.alignmentSource = op.origin
+        list.append(mark)
+      }
       let moved = Self.ordered(list)
       try disk.queue.write { db in
         try Disk.set(db, "markQueue", queue)
@@ -246,12 +278,16 @@ extension LibraryStore {
   func flushMarks() async -> Trouble? {
     guard let env, env.allowsWrites, !annotations.queue.retry.waits else { return nil }
     var skipped = Set<String>()
+    var blockedMarks = Set<String>()
     var index = 0
     while index < annotations.queue.pending.count, !Task.isCancelled {
       let first = annotations.queue.pending[index]
       let id = first.mark.item
       // 同一篇的後續操作也要等，避免編輯或刪除搶在新增之前送出。
+      // 同一條畫線可能橫跨新舊編號。前面的操作沒送出，後面的不能超車。
+      guard !blockedMarks.contains(first.mark.id) else { index += 1; continue }
       guard !skipped.contains(id), (try? localMarks(id)) != nil else {
+        blockedMarks.insert(first.mark.id)
         skipped.insert(id)
         index += 1
         continue

@@ -376,7 +376,7 @@ nonisolated final class ReaderTests: XCTestCase {
         try await launch(["-writes"], server: server.url)
         open("霧中的書")
         read(); back(); sleep(2)
-        other(0.6, 5000)
+        other(0.9, 5000) // 離這台捲到的地方（約兩成）要夠遠，太近會被當成同一處而不問
         row("霧中的書").tap()
         XCTAssertTrue(app.alerts.buttons["跳過去"].waitForExistence(timeout: 10))
         app.alerts.buttons["跳過去"].tap()

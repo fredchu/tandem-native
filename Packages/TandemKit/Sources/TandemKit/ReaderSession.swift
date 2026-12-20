@@ -19,6 +19,7 @@ public final class ReaderSession {
   public private(set) var failure: ReaderError?
   public let webView: WKWebView
   public var onSelection: (@MainActor (ReaderSelection, SelectionAction) -> Void)?
+  var placements = [String: Int]()
   public var onMarkTap: (@MainActor (ReaderMark) -> Void)?
   /// 正在唸的句子不在畫面上，也沒有在跟。這時放「回到正在唸的地方」。
   public private(set) var isAway = false
@@ -43,6 +44,10 @@ public final class ReaderSession {
   private struct FailedSave { let local: Position? }
   @ObservationIgnored private var failedSave: FailedSave?
   @ObservationIgnored private var moved = false  // 使用者真的讀過，還沒存
+  // 畫面停在伺服器那一筆時，它的時間。之後才知道的更新位置，要等畫面真的移過去才算看過。
+  @ObservationIgnored private(set) var seen: Int64 = 0
+  @ObservationIgnored private var late: Position?  // 內文還沒好就問到的位置，好了再去
+  @ObservationIgnored private var trips = 0  // 使用者要求去別處的次數
   @ObservationIgnored private var lastPush = Date.distantPast
   @ObservationIgnored private var watchdog: Task<Void, Never>?
   @ObservationIgnored private var attempts = 0
@@ -77,6 +82,8 @@ public final class ReaderSession {
     let remote = row.entry.progress
     let full = book.detail.progress?.at == remote?.at ? book.detail.progress : nil
     position = complete(row.local ?? (remote?.off == nil ? full ?? remote : remote))
+    // 只有句號時還不知道找不找得到那一句，等 refine 跳過才算。
+    if row.local == nil, let position, position.off != nil || position.frac != nil { seen = remote?.at ?? 0 }
     if let here = store.playback.place(in: item.id) { position = here }  // 正在播：直接開在正在唸的句子
     chapter = min(max(0, position?.ch ?? 0), max(0, chapters.count - 1))
     show(overall: position?.all ?? 0)
@@ -231,7 +238,7 @@ public final class ReaderSession {
   private func begin(early: Bool = false) {
     guard let book else { return }
     var arguments: [String: Any] = [
-      "marks": json(store?.marks(for: item.id) ?? []), "pos": position.map(json) ?? NSNull(),
+      "marks": json(store?.marksForPage(item.id) ?? []), "pos": position.map(json) ?? NSNull(),
       "style": style.map(json) ?? NSNull(), "early": early,
     ]
     let conversion = store?.s2t(for: item.id) ?? item.simplified
@@ -254,8 +261,9 @@ public final class ReaderSession {
         #endif
         paintMarks()
         store?.playback.tellReader(again: true)
-        if let asked { call(asked.script, asked.arguments) }
+        if let asked { call(asked.script, asked.arguments) } else if let late { refine(late) }
         asked = nil
+        late = nil
         if let current = store?.s2t(for: item.id), current != conversion { convert(current) }
         if style != sent, let style { call("reader.apply(style)", ["style": json(style)]) }
         if local?.add(store?.records[item.id]?.bundle ?? book.content) == true { images() }
@@ -346,7 +354,7 @@ public final class ReaderSession {
       moved = false  // 播放器負責進度，暫停後也不要補寫這次捲動
       return
     }
-    guard store.read(id, position) else {
+    guard store.read(id, position, observedAt: seen) else {
       failedSave = FailedSave(local: local)
       return
     }
@@ -372,13 +380,33 @@ public final class ReaderSession {
 
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
   func refine(_ p: Position) {
-    guard !moved, store?.records[id]?.local == nil, p != position, store?.playback.owns(id) != true else { return }
+    guard !moved, store?.records[id]?.local == nil, store?.playback.owns(id) != true else { return }
+    guard let p = complete(p), canLocate(p) else { return }
+    if p == position {
+      if isReady { seen = max(seen, p.at) }  // 已經在那裡了
+      else if seen < p.at { late = p }
+      return
+    }
     if lacks(p.ch) {
       Task { if await bring(p.ch) == nil, !closed, !lacks(p.ch) { refine(p) } }
       return
     }
-    position = p
-    if isReady { call("await reader.jump(pos.ch, pos, null, false)", ["pos": json(p)]) }
+    // 已開好時由網頁回報實際位置，先填目的地會讓重複查詢誤以為已經到達。
+    guard isReady else { position = p; late = p; return }
+    // 到了才算看過。路上使用者自己要去別處，就不算。
+    let (trip, arguments) = (trips, ["pos": json(p)])
+    Task { [weak self, webView] in
+      let arrived = try? await webView.callAsyncJavaScript(
+        "return await reader.jump(pos.ch, pos, null, false) && reader.currentPos()?.ch === pos.ch",
+        arguments: arguments, contentWorld: .page)
+      guard let self, arrived as? Bool == true, trip == trips else { return }
+      seen = max(seen, p.at)
+    }
+  }
+
+  // 對應網頁 place 的三種定位方式。只有播放秒數時，內文無法定位。
+  private func canLocate(_ p: Position) -> Bool {
+    p.off != nil || p.cue != nil || p.frac != nil
   }
 
   // 書目只給章與全書百分比時，換算成章內比例。
@@ -410,6 +438,7 @@ public final class ReaderSession {
 
   // 使用者要去某個地方。內文還沒好就先記著最後一次，好了再去。
   func ask(_ script: String, _ arguments: [String: Any]) {
+    trips += 1
     if isReady { call(script, arguments) } else { asked = (script, arguments) }
   }
   func call(_ script: String, _ arguments: [String: Any]) {
@@ -528,11 +557,15 @@ extension LibraryStore {
     update(id) { $0.conflict = there }
   }
   // 閱讀時記位置。只有使用者自己移動過才會走到這裡。
-  @discardableResult func read(_ id: String, _ position: Position) -> Bool {
+  @discardableResult func read(_ id: String, _ position: Position, observedAt: Int64? = nil) -> Bool {
     guard disk != nil, records[id] != nil else { return false }
     return update(id) { row in
-      let base = row.baseAt ?? row.entry.progress?.at ?? 0
+      // 開始讀之後才知道的新進度，不能拿來授權覆寫。衝突和這次的位置一起落盤。自己送過的不算別台。
+      let base = row.known(observedAt)
+      if let remote = row.entry.progress, remote.at > base, row.conflict == nil,
+        row.sent?.contains(remote.at) != true, !remote.samePlace(position) { row.conflict = remote }
       row.baseAt = base
+      row.baseVerified = true
       row.local = position
       row.local?.at = max(position.at, base + 1)  // 另一台的時鐘可能比較快
       row.dead = false

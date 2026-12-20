@@ -224,11 +224,27 @@ public final class LibraryStore {
     try? install(db, rows, root)
     if disk != nil { early = nil }
   }
-  private func install(_ db: Disk, _ rows: [Record], _ root: URL) throws {
+  private func install(_ db: Disk, _ original: [Record], _ root: URL) throws {
     // 全部讀到了才算開好。只開一半就當成開好，之後不會再讀，釘選和待送的看起來就不見了。
     let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
     let last: Date? = try Self.readable { try db.read("sync") }
     try annotations.load(db)
+    // 舊待送位置的基準無法還原。跟上次看到的遠端同一處，就從那筆算起；不然從零重新核對，位置不同就先問。
+    var upgraded = original
+    var migrated = [Record]()
+    for i in upgraded.indices where upgraded[i].baseAt != nil && upgraded[i].baseVerified != true {
+      var row = upgraded[i]
+      row.baseAt = 0
+      row.baseVerified = true
+      if let here = row.local, let there = row.entry.progress {
+        if there.samePlace(here) { row.baseAt = there.at } else { row.conflict = row.conflict ?? there }
+      }
+      upgraded[i] = row
+      migrated.append(row)
+    }
+    // 空間滿了存不進去也要打得開。手機裡還是舊的，下次打開會再改一次。
+    if !migrated.isEmpty { try? db.save(migrated) }
+    let rows = upgraded
     disk = db
     reopenTries = 0
     policy = saved ?? policy
@@ -405,6 +421,8 @@ public final class LibraryStore {
         if let p = old.local, p.at > (row.local?.at ?? 0) {
           row.local = p
           row.baseAt = old.baseAt
+          row.baseVerified = old.baseVerified
+          row.sent = old.sent
           row.conflict = old.conflict
           row.dead = old.dead
           old.local = nil
@@ -517,6 +535,7 @@ public final class LibraryStore {
     }
     update(id) { row in
       row.baseAt = row.baseAt ?? row.entry.progress?.at ?? 0
+      row.baseVerified = true
       row.local = Position(
         ch: value == 0 ? 0 : max(0, row.item.chapters - 1), frac: value, all: value,
         at: Int64(Date().timeIntervalSince1970 * 1000))
@@ -1023,6 +1042,7 @@ extension LibraryStore {
     update(id) { row in
       guard let remote = row.conflict, var p = choice == .here ? row.local : remote else { return }
       row.baseAt = max(remote.at, row.local?.at ?? 0)
+      row.baseVerified = true
       p.at = max(Int64(Date().timeIntervalSince1970 * 1000), (row.baseAt ?? 0) + 1)
       row.local = p
       row.conflict = nil
