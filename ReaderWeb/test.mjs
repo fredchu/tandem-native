@@ -950,6 +950,54 @@ for(const how of ['關掉重開','切換簡轉繁'])for(const [name,width,height
   assert.ok(seen.short>=5&&seen.long>=5,JSON.stringify(seen))
   assert.deepEqual(bad,[],JSON.stringify(seen))
 })
+// 中英對照只顯示一種：另一種藏起來，量不到大小。上緣是短的一行時，記的字不可以落在藏起來的那種，關掉重開要回到那一行
+for(const bi of ['zh','en'])for(const [name,width,height,fontSize] of heads)test(`中英對照只顯示${bi==='zh'?'中文':'英文'}，上下捲動上緣是短的一行，關掉重開還在那一行：${name}`,async t=>{
+  const p=await page(t,read('reader.js'))
+  await p.setViewportSize({width,height})
+  await p.evaluate(async([fontSize,bi])=>{
+    const html=Array.from({length:60},(_,i)=>(i%4?'':`<h2>第${i}節</h2>`)+
+      `<p class="src">Paragraph ${i}. Birds fly over the river at dawn. ${'The water shines and the boat comes in. '.repeat(i%5+1)}</p>`+
+      `<p class="tgt">第${i}段清晨的河岸有鳥兒飛過，${'水面很亮，船慢慢靠岸。'.repeat(i%5+1)}</p>`).join('')
+    window.fetch=async()=>new Response(JSON.stringify({html}))
+    window.look={theme:'day',fontSize,lineHeight:1.85,topInset:60,bottomInset:58,typography:{font:'sans',layout:'scroll',bilingual:bi}}
+    window.begin=pos=>reader.start({id:'a',kind:'md',title:'對照',lang:'bi',bilingual:true,chapters:[],settings:{}},[],pos,look)
+    // 看得到的每一行，離卡片上緣多遠。藏起來的那種語言量不到，不算
+    window.rows=()=>{
+      const main=document.querySelector('main'),box=main.getBoundingClientRect(),range=document.createRange(),out=[]
+      const walker=document.createTreeWalker(main.querySelector('.bk'),NodeFilter.SHOW_TEXT)
+      for(let n;n=walker.nextNode();){
+        if(!n.data.trim())continue
+        range.selectNodeContents(n)
+        for(const r of range.getClientRects())if(r.height)out.push({top:r.top-box.top,bottom:r.bottom-box.top,short:r.right<box.left+box.width/2,text:n.data.slice(0,12)})
+      }
+      return out
+    }
+    await begin(null)
+  },[fontSize,bi])
+  // 真的藏起來了，不然這個測試量不到毛病
+  assert.ok(await p.evaluate(bi=>[...document.querySelectorAll(bi==='zh'?'.bk .src':'.bk .tgt')].every(e=>!e.getClientRects().length),bi))
+  const bad=[],seen={short:0,long:0}
+  for(let y=200;y<6000;y+=37){
+    const at=await p.evaluate(async y=>{
+      const main=document.querySelector('main')
+      main.scrollTop=y
+      await new Promise(done=>setTimeout(done,200))
+      const all=rows(),line=all.findIndex(r=>r.top<=24&&r.bottom>24)
+      return {line,short:all[line]?.short,text:all[line]?.text,pos:reader.currentPos(),end:main.scrollTop>main.scrollHeight-main.clientHeight-200}
+    },y)
+    if(at.end)break
+    if(at.line<0)continue  // 剛好壓在兩行中間的空白
+    seen[at.short?'short':'long']++
+    const top=await p.evaluate(async([line,pos])=>{
+      await begin(pos)
+      await new Promise(done=>setTimeout(done,60))
+      return rows()[line]?.top??NaN
+    },[at.line,at.pos])
+    if(!(Math.abs(top-20)<=2))bad.push(`捲到 ${y}，第 ${at.line} 行（${at.short?'短':'長'}，${at.text}）存第 ${at.pos.off} 字，重開跑到 ${top.toFixed(0)}`)
+  }
+  assert.ok(seen.short>=5&&seen.long>=5,JSON.stringify(seen))
+  assert.deepEqual(bad,[],JSON.stringify(seen))
+})
 // 有聲書：沒在播的時候，讀到哪、聲音就記到哪，下次從那一句唸。上緣那一行只有段尾幾個字時，不可以跳過那一句
 for(const layout of ['scroll','pages'])for(const [name,width,height,fontSize] of heads)test(`有聲書記下的那一句就在最上面那一行：${layout==='pages'?'單欄翻頁':'上下捲動'}，${name}`,async t=>{
   const p=await page(t,read('reader.js'))

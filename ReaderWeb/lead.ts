@@ -26,13 +26,21 @@ export function topOff(book:Book){
   const clip=book.flow==='page'&&book.ix?.T.length?book.root.style.clipPath:''
   if(clip)return lead(book.root,book.ix!,clip).k
   const {off}=book.topPos()
-  if(book.flow!=='y'||!book.ix||!off)return off
-  // 上下捲動也會答成下一段：答的字在那一點下面，前一個字才在那一行。這時改記那一行的第一個字
-  const {y}=book.readPoint(),box=(k:number)=>rangeOf(book.ix!,k,k+1)?.getBoundingClientRect()
-  const on=(k:number)=>{const r=box(k);return !!r&&r.top<=y&&r.bottom>y}
-  if((box(off)?.top??Infinity)<=y)return off
+  if(book.flow!=='y'||!book.ix)return off
+  // 上下捲動也會答成下一段：答的字在那一點下面，前一個字才在那一行。這時改記那一行的第一個字。
+  // 中英對照只顯示一種時，藏起來的字量不到大小（高度 0、位置 0），要跳過，不然會被當成在那一點上面
+  const {y}=book.readPoint(),seen=(k:number)=>{const r=rangeOf(book.ix!,k,k+1)?.getBoundingClientRect();return r&&r.height?r:null}
   let k=off
-  while(k&&on(k-1))k--
+  while(k<book.ix.T.length-1&&!seen(k))k++
+  const r=seen(k)
+  if(!r)return off
+  if(r.top<=y)return k
+  for(let j=k-1;j>=0;j--){
+    const p=seen(j)
+    if(!p)continue
+    if(p.top>y||p.bottom<=y)break
+    k=j
+  }
   return k
 }
 // 讀到第幾句聲音，下次從那裡唸。引擎也是問正中間：答的字不在最上面那一行時，改用那一行的第一個字。
@@ -42,7 +50,8 @@ export function topSound(book:Book,off=topOff(book)){
   if(i<0||!book.ix||!book.aix||(book.flow!=='y'&&book.flow!=='page'))return i
   const box=(k:number)=>rangeOf(book.ix!,k,k+1)?.getBoundingClientRect(),line=box(off),middle=book.topPos().off,asked=box(middle)
   if(!line)return i
-  const at=asked&&asked.top<line.bottom&&asked.bottom>line.top?middle:off
+  // 問到的字藏起來（中英對照只顯示一種）時量不到大小，不算在那一行
+  const at=asked&&asked.height&&asked.top<line.bottom&&asked.bottom>line.top?middle:off
   const k=offsetAt(book.aix,book.ix.nodes[book.ix.ni[at]],book.ix.off[at]),now=book.spans[i-book.cueFrom]
   if(at===middle&&now&&now[0]<=k&&now[1]>k)return i
   let j=book.spans.findIndex(s=>s&&s[1]>k)
