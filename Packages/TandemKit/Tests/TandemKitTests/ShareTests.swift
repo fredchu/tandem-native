@@ -363,10 +363,11 @@ import Testing
     await s.settleShares()
     #expect(server.rows[0]["notes"] as? Bool == true)
   }
-  // 同一篇兩個網址，改設定沒回音後停掉較新的：較舊的早就開著，不可以跟著關。不管這台先前知不知道它
-  @Test(arguments: [false, true]) func olderAddressSurvivesAStop(_ known: Bool) async throws {
+  // 同一篇兩個網址，改設定沒回音後停掉較新的：較舊的這台早就知道，不可以跟著關。
+  // 這台沒見過的分不出來，寧可關掉並提醒，也不要多公開（手機時鐘可能不準，不比時間）
+  @Test(arguments: [false, true]) func onlyKnownAddressesSurviveAStop(_ known: Bool) async throws {
     _ = server.open("1")
-    if !known { server.rows[0]["created"] = (Date.now.timeIntervalSince1970 - 60) * 1000 }
+    server.rows[0]["created"] = (Date.now.timeIntervalSince1970 - 60) * 1000
     _ = server.open("1")
     let s = await store()
     if !known { s.sharing.shares.removeAll { $0.code == "code1" } }
@@ -376,7 +377,8 @@ import Testing
     server.refused = nil
     try await s.stopShare(newer)
     await s.settleShares()
-    #expect(server.rows.map { $0["code"] as? String } == ["code1"] && s.share(for: "1")?.code == "code1")
+    #expect(server.rows.map { $0["code"] as? String } == (known ? ["code1"] : []) && s.share(for: "1")?.code == (known ? "code1" : nil))
+    #expect((s.shareNotice("1") == .tookBack) == !known)
   }
   // 隔很久才在別台刻意開的，不可以當成遲到的請求收掉
   @Test func aMuchLaterShareIsLeftAlone() async throws {

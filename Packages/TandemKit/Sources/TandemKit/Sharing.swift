@@ -89,11 +89,9 @@ public enum ShareNotice: Sendable {
     func isExceeded(by s: ArticleShare) -> Bool { s.marks && !marks || s.notes && !notes }
   }
   struct Before: Codable {
-    let at: Date, codes: Set<String>
-    // 手機和伺服器的時鐘可能差一點，留十秒。
-    func had(_ s: ArticleShare) -> Bool {
-      codes.contains(s.code) || s.created.map { $0 / 1000 < at.timeIntervalSince1970 - 10 } ?? false
-    }
+    let codes: Set<String>  // 這台當時就知道開著的
+    // 不比開的時間：手機時鐘可能不準，會把誤開的看成早就開著。沒見過的寧可關掉並提醒。
+    func had(_ s: ArticleShare) -> Bool { codes.contains(s.code) }
   }
   static let patience: TimeInterval = 120
   struct Saved: Codable {
@@ -250,7 +248,7 @@ extension LibraryStore {
   }
   private func openNow(_ id: String) -> Sharing.Before {
     let now = currentID(for: id)
-    return .init(at: .now, codes: Set(sharing.shares.filter { $0.item.map(currentID) == now }.map(\.code)))
+    return .init(codes:Set(sharing.shares.filter { $0.item.map(currentID) == now }.map(\.code)))
   }
   // 遲到的動作把使用者拿掉的畫線或備註又打開了：改回最後按的。只往不公開的方向改，其他照伺服器現在的樣子。
   private func narrow(_ id: String, _ found: ArticleShare, _ limit: Sharing.Limit) async throws {
