@@ -32,6 +32,7 @@ private struct ReaderPage: View {
     @Environment(Playback.self) private var playback
     @Environment(\.playerSpace) private var space
     @Environment(\.openPlayer) private var openPlayer
+    @Environment(\.openShare) private var openShare
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -237,8 +238,15 @@ private struct ReaderPage: View {
                         if !settings.bottomBar, playing { Circle().fill(.red).frame(width: 8, height: 8).padding(8).accessibilityHidden(true) }
                     }
                     .accessibilityValue(settings.bottomBar ? "開" : playing ? "關，正在播放" : "關")
-                tool("全螢幕", "arrow.up.left.and.arrow.down.right", toggleFull)
+                if Self.sharesInMore, let item, store.canShare(item) {
+                    Menu {
+                        Button("分享", systemImage: "square.and.arrow.up") { openShare(item.id) }
+                        Button("全螢幕", systemImage: "arrow.up.left.and.arrow.down.right", action: toggleFull)
+                    } label: { toolIcon("ellipsis") }
+                        .buttonStyle(.plain).accessibilityLabel("更多")
+                } else { tool("全螢幕", "arrow.up.left.and.arrow.down.right", toggleFull) }
             }
+            if !Self.sharesInMore || voiceOver, let item, store.canShare(item) { tool("分享", "square.and.arrow.up") { openShare(item.id) } }
             tool("目錄", "list.bullet") { panel = .contents }
             tool("顯示設定", "textformat.size") { panel = .display }
         }
@@ -246,9 +254,17 @@ private struct ReaderPage: View {
         .glassEffect(.regular.interactive(), in: .capsule)
     }
     private func tool(_ name: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect) }
-            .buttonStyle(.plain).accessibilityLabel(name)
+        Button(action: action) { toolIcon(icon) }.buttonStyle(.plain).accessibilityLabel(name)
     }
+    private func toolIcon(_ icon: String) -> some View {
+        Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
+    }
+    // 兩種擺法給 Fred 選，定了就拿掉沒選的那一種
+    #if DEBUG
+    private static let sharesInMore = CommandLine.arguments.contains("-shareInMore")
+    #else
+    private static let sharesInMore = false
+    #endif
     private var inUse: Bool {
         guard let item, playback.isCurrent(item.id) else { return false }
         switch playback.phase {

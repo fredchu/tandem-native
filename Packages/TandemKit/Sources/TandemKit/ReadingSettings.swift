@@ -15,6 +15,7 @@ struct ConversionSettings: Codable, Sendable {
   var pending = Set<String>()
   var failed = Set<String>()
   var retry = Retry()
+  var follow: Set<String>?  // 改過簡轉繁，已分享的網址還沒跟著改
 }
 
 extension LibraryStore {
@@ -27,11 +28,18 @@ extension LibraryStore {
     var next = annotations.settings
     next.values[id] = value
     next.pending.insert(id)
+    next.follow = (next.follow ?? []).union([id])
     next.failed.remove(id)
     next.retry = Retry()
     try saveSettings(next)
     applyConversion(id, value)
     if env?.allowsWrites == true { Task { await flush() } }
+  }
+
+  func followed(_ id: String) {
+    var next = annotations.settings
+    next.follow?.remove(id)
+    try? saveSettings(next)
   }
 
   private func saveSettings(_ next: ConversionSettings) throws {
@@ -70,6 +78,7 @@ extension LibraryStore {
     guard let value = next.values.removeValue(forKey: source) else { return }
     let pending = next.pending.remove(source) != nil
     let failed = next.failed.remove(source) != nil
+    if next.follow?.remove(source) != nil { next.follow?.insert(id) }
     if next.values[id] == nil || (pending && !next.pending.contains(id)) {
       next.values[id] = value
       if pending { next.pending.insert(id) }

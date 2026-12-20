@@ -13,6 +13,7 @@ public final class LibraryStore {
   @ObservationIgnored var records: [String: Record] = [:]
   let audioJobs = AudioJobs()
   let annotations = Annotations()
+  public let sharing = Sharing()
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
@@ -143,6 +144,8 @@ public final class LibraryStore {
       retryDownloads()
       await alignMarks()
       startFill()
+      await refreshShares()
+      await followShares()
     } catch {
       isLoaded = true
       if disk == nil { reopenLater() }
@@ -229,6 +232,7 @@ public final class LibraryStore {
     let saved: StoragePolicy? = try Self.readable { try db.read("policy") }
     let last: Date? = try Self.readable { try db.read("sync") }
     try annotations.load(db)
+    loadShares(db)
     disk = db
     reopenTries = 0
     policy = saved ?? policy
@@ -1082,6 +1086,7 @@ extension LibraryStore {
       if let trouble = await flushSettings() { judge(trouble); return }
       if let trouble = await flushMarks() { judge(trouble); return }
       await alignMarks()
+      await followShares()
     }
   }
   private func waitingToSend() -> [String] {

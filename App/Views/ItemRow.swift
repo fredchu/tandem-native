@@ -148,6 +148,7 @@ struct ItemMenu: View {
     let item: LibraryItem
     @Environment(LibraryStore.self) private var store
     @Environment(Playback.self) private var playback
+    @Environment(\.openShare) private var openShare
     var body: some View {
         if item.audioDuration != nil {
             Button("播放", systemImage: "play") { playback.play(item) }
@@ -157,6 +158,7 @@ struct ItemMenu: View {
         Button(item.keepLabel, systemImage: item.pinned ? "pin.slash" : "arrow.down.to.line") { store.setPinned(item.id, !item.pinned) }
         Button("標成讀完", systemImage: "checkmark") { store.markFinished(item.id) }
         if item.progress != nil { Button("從頭開始", systemImage: "arrow.counterclockwise") { store.restart(item.id) } }
+        if store.canShare(item) { Button("分享", systemImage: "square.and.arrow.up") { openShare(item.id) } }
     }
 }
 
