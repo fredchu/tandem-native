@@ -25,6 +25,14 @@ struct ItemGroup: Identifiable, Equatable {
 
 // 書櫃怎麼分：每一項一定落在文章或書其中一邊，一項不漏、一項不重。聽是另一個入口，可以重複。
 enum Shelving {
+    // 示範資料的日期是固定的，「今天」也要跟著固定
+    static var now: Date {
+        #if DEBUG
+        if CommandLine.arguments.contains("-demo") { return DemoLibrary.now }
+        #endif
+        return .now
+    }
+
     static func home(of items: [LibraryItem], overrides: [String: Shelf] = [:]) -> [String: Shelf] {
         var epub: [String: Int] = [:], total: [String: Int] = [:]
         for it in items {
@@ -39,7 +47,7 @@ enum Shelving {
     }
 
     static func groups(_ items: [LibraryItem], shelf: Shelf, sort: SortKey, overrides: [String: Shelf] = [:],
-                       order: [String] = [], onDeviceOnly: Bool = false, now: Date = .now) -> [ItemGroup] {
+                       order: [String] = [], onDeviceOnly: Bool = false, now: Date = Shelving.now) -> [ItemGroup] {
         let home = home(of: items, overrides: overrides)
         let eligible = items.filter { shelf == .listen ? $0.audioDuration != nil : home[$0.source] == shelf }
         let counts = Dictionary(grouping: eligible, by: \.source).mapValues(\.count)
@@ -76,7 +84,7 @@ enum Shelving {
         }
     }
 
-    static func sections(_ items: [LibraryItem], by key: SortKey, now: Date = .now, calendar: Calendar = .current) -> [ItemSection] {
+    static func sections(_ items: [LibraryItem], by key: SortKey, now: Date = Shelving.now, calendar: Calendar = .current) -> [ItemSection] {
         var out: [ItemSection] = []
         for it in items {
             let t = title(date(it, key), now: now, calendar: calendar)
@@ -137,7 +145,7 @@ enum Shelving {
         return items[i + 1].id
     }
 
-    static func arrivals(_ items: [LibraryItem], now: Date = .now) -> [LibraryItem] {
+    static func arrivals(_ items: [LibraryItem], now: Date = Shelving.now) -> [LibraryItem] {
         items.filter { $0.progress == nil && $0.progressAt == nil && now.timeIntervalSince($0.firstSeen) < 7 * 86400 }
             .sorted { $0.firstSeen != $1.firstSeen ? $0.firstSeen > $1.firstSeen : $0.id < $1.id }
     }

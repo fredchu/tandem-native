@@ -4,7 +4,10 @@ import TandemKit
 
 // 畫面測試用的假書庫：數量與分布照真實書庫的形狀，標題全是編的
 enum DemoLibrary {
-    static func items(now: Date = .now) -> [LibraryItem] {
+    // 固定在下午三點。跟著真的時間走的話，凌晨跑會多一個日期小標，一頁少一篇
+    static let now = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 15))!
+
+    static func items(now: Date = DemoLibrary.now) -> [LibraryItem] {
         let sources: [(String, ItemKind, Int)] = [
             ("市場週記", .md, 605), ("剪藏", .md, 358), ("書庫", .epub, 244), ("科技觀察", .md, 143), ("Podcast", .epub, 60),
             ("產業報告", .md, 46), ("選擇權專欄", .md, 33), ("有聲文章", .audio, 21), ("研究分享", .md, 21), ("對照版", .epub, 6), ("訂閱", .md, 2),
@@ -34,7 +37,7 @@ enum DemoLibrary {
                 i.text = k % 17 == 16 ? .none : .complete
                 if kind == .audio || name == "Podcast" || (name == "剪藏" && k % 3 != 0) { i.audioDuration = Double(480 + (k * 137) % 3600) }
                 if kind == .epub { i.chapters = 12 + k % 20 }
-                if k % 9 == 1, k < 40 { i.progressChapter = min(i.chapters - 1, 2); i.progress = Double((k * 37) % 100) / 100; i.progressAt = now.addingTimeInterval(-Double(k) * 5400 - Double(s) * 600) }
+                if k % 9 == 1, k < 40 { i.progressChapter = min(i.chapters - 1, 2); i.progress = Double((k * 37) % 100) / 100; i.progressAt = .now - Double(k) * 5400 - Double(s) * 600 } // 畫面寫「幾小時前」，要跟真的時間比
                 out.append(i)
             }
         }

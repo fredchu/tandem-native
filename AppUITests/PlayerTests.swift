@@ -44,6 +44,32 @@ nonisolated final class PlayerTests: XCTestCase {
         XCTAssertTrue(mini.isHittable)
     }
 
+    // 大字級按住暫停、快轉會放大顯示，選單改從標題打開；平常字級按哪裡都是選單。有沒有放大要看按住時拍的圖
+    @objc @MainActor private func snap(_ name: NSString) { shot(name as String) }
+    @MainActor func testMiniHold() {
+        for (size, name) in [("L", "plain"), ("AccessibilityXXXL", "huge")] {
+            for key in ["mini.open", "暫停", "快轉 30 秒"] {
+                launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size])
+                let button = app.buttons[key].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 5))
+                sleep(1)
+                if key == "mini.open" { shot("mini-\(name)-rest") }
+                perform(#selector(snap(_:)), with: "mini-\(name)-\(key)-hold" as NSString, afterDelay: 2.2, inModes: [.common])
+                button.press(forDuration: 3)
+                sleep(1)
+                XCTAssertEqual(app.buttons["停止播放"].exists, name == "plain" || key == "mini.open", "\(name) \(key)")
+                XCTAssertTrue(app.buttons["暫停"].exists, "按住不可以誤按：\(name) \(key)")
+                XCTAssertFalse(playKey.exists, "按住不可以誤開：\(name) \(key)")
+                if name == "huge", key == "暫停" {
+                    button.tap()
+                    XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 3), "放大看過之後，點一下照樣暫停")
+                    app.buttons["mini.open"].tap()
+                    XCTAssertTrue(playKey.waitForExistence(timeout: 3), "大字級點標題照樣打開大播放畫面")
+                }
+            }
+        }
+    }
+
     @MainActor func testMiniJoinsTabBar() {
         launch([])
         let mini = app.buttons["mini.open"]
