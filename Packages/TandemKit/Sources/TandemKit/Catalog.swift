@@ -80,6 +80,7 @@ struct Record: Codable, Sendable, Equatable {
   var firstSeen: Date
   var visible = true, pinned = false
   var local: Position?, conflict: Position?, baseAt: Int64?, verifying: Position?
+  var baseVerified: Bool?  // 試用版沒有這個欄位，補存時可能誤用較晚的遠端時間
   var dead = false
   var sent: [Int64]?  // 已試著送出、還沒確認的時間戳；伺服器上看到它們就是自己送的
   var successor: String?
