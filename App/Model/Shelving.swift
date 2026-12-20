@@ -61,12 +61,14 @@ enum Shelving {
         }
     }
 
-    // 發表日新的在前，沒日期的排最後；同一天再照加入時間
+    // 發表日新的在前；文章沒有發表日就用加入那天，書沒有就排最後。同一天再照加入時間
     static func sorted(_ items: [LibraryItem], by key: SortKey) -> [LibraryItem] {
-        items.sorted { a, b in
-            if key == .published, a.pubSort != b.pubSort {
-                guard let x = a.pubSort else { return false }
-                guard let y = b.pubSort else { return true }
+        var days: [String: String] = [:] // 先算好，不要每比一次就算一次
+        if key == .published { for it in items { days[it.id] = it.pubSort ?? borrowed(it).map(dayText) } }
+        return items.sorted { a, b in
+            if key == .published, days[a.id] != days[b.id] {
+                guard let x = days[a.id] else { return false }
+                guard let y = days[b.id] else { return true }
                 return x > y
             }
             let (x, y) = key == .added ? (a.firstSeen, b.firstSeen) : (a.added, b.added)
@@ -86,7 +88,19 @@ enum Shelving {
     }
 
     static func date(_ it: LibraryItem, _ key: SortKey) -> Date? {
-        key == .added ? it.firstSeen : it.pubSort.flatMap(parse)
+        if key == .added { return it.firstSeen }
+        return it.pubSort == nil ? borrowed(it) : it.pubSort.flatMap(parse)
+    }
+
+    // 只拿來排順序與分段，不可以當成發表日寫在畫面上。加入時間是零＝伺服器給的看不懂
+    private static func borrowed(_ it: LibraryItem) -> Date? {
+        it.kind == .md && it.added.timeIntervalSince1970 > 0 ? it.added : nil
+    }
+
+    // 跟 pubSort 同樣的寫法，當地日期
+    private static func dayText(_ date: Date) -> String {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
     static func parse(_ s: String) -> Date? {
