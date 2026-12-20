@@ -119,7 +119,7 @@ private struct ReaderPage: View {
         return ZStack {
             palette.card
             if let session {
-                WebCard(view: session.webView).id(ObjectIdentifier(session)).opacity(session.isReady ? 1 : 0)
+                WebCard(view: session.webView, pick: UIColor(palette.id.isDark ? Color(hex: 0xA8D0FF) : palette.blue)).id(ObjectIdentifier(session)).opacity(session.isReady ? 1 : 0)
                     .onChange(of: style(below), initial: true) { session.apply($1) }
             }
             if session?.isReady != true { ProgressView().tint(palette.ink3) }
@@ -437,8 +437,9 @@ private struct KeepsSwipeBack: UIViewControllerRepresentable {
 
 private struct WebCard: UIViewRepresentable {
     let view: WKWebView
+    let pick: UIColor // 選字的底色與兩端把手。不指定的話會跟著外框用米白，疊在白紙上看不見
     func makeUIView(context: Context) -> WKWebView { view }
-    func updateUIView(_: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) { view.tintColor = pick }
 }
 
 private struct ReaderProblem: View {
