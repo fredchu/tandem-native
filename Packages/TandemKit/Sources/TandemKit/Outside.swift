@@ -20,15 +20,47 @@ enum Outside {
   }
 
   static func images(in html: String) -> Set<String> { edit(html).found }
-  // 把內文裡的外站圖換成本機網址。沒有外站圖就原樣送回。
-  @concurrent static func localized(_ data: Data) async -> Data {
+  // 把內文裡的外站圖換成本機網址，附上量得到的圖多寬多高。兩樣都沒有就原樣送回。
+  @concurrent static func localized(_ data: Data, size: @Sendable (String) -> [Int]? = { _ in nil }) async -> Data {
     guard var doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
       let html = doc["html"] as? String
     else { return data }
     let text = edit(html).text
-    guard text != html else { return data }
+    // 一張要讀一次檔，圖多時同時讀
+    let pictures = Array(Set(sources(in: text)))
+    let found = Mutex([String: [Int]]())
+    DispatchQueue.concurrentPerform(iterations: pictures.count) { i in
+      if let one = size(pictures[i]) { found.withLock { $0[pictures[i]] = one } }
+    }
+    let sizes = found.withLock { $0 }
+    guard text != html || !sizes.isEmpty else { return data }
     doc["html"] = text
+    if !sizes.isEmpty { doc["sizes"] = sizes }
     return (try? JSONSerialization.data(withJSONObject: doc)) ?? data
+  }
+
+  // 內文裡每張圖的 src，已解開 &amp; 這類寫法，跟網頁讀到的一樣。
+  private static func sources(in html: String) -> [String] {
+    let source = html as NSString
+    return tags.matches(in: html, range: NSRange(location: 0, length: source.length)).compactMap { tag in
+      guard tag.range(at: 1).location != NSNotFound, source.substring(with: tag.range(at: 1)).lowercased() == "img" else { return nil }
+      let body = source.substring(with: tag.range(at: 2))
+      for a in attributes.matches(in: body, range: NSRange(location: 0, length: (body as NSString).length)) {
+        guard (body as NSString).substring(with: a.range(at: 1)).lowercased() == "src" else { continue }
+        return (2...4).map(a.range(at:)).first { $0.location != NSNotFound }.map { unescape((body as NSString).substring(with: $0)) }
+      }
+      return nil
+    }
+  }
+  // 只讀檔頭，不解開整張圖。讀不出來的（例如 svg）回 nil，網頁照舊等它載完。
+  static func size(of file: URL) -> [Int]? {
+    guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+      let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
+      width > 0, height > 0
+    else { return nil }
+    // 相機橫著存的照片，顯示時會轉正
+    return (info[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? [height, width] : [width, height]
   }
 
   private static func edit(_ html: String) -> (text: String, found: Set<String>) {
@@ -70,13 +102,17 @@ enum Outside {
     guard end > 0 else { return (html, found) }
     return (text + source.substring(from: end), found)
   }
-  // 寫在內文裡的網址 → 完整網址。不是外站的回 nil。
-  static func address(_ raw: String) -> String? {
-    var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  private static func unescape(_ raw: String) -> String {
+    var text = raw
     // &amp; 最後才解，免得把 &amp;quot; 解兩次。
     for (code, mark) in [("&quot;", "\""), ("&#34;", "\""), ("&#39;", "'"), ("&#x27;", "'"), ("&#38;", "&"), ("&#x26;", "&"), ("&amp;", "&")] {
       text = text.replacingOccurrences(of: code, with: mark, options: .caseInsensitive)
     }
+    return text
+  }
+  // 寫在內文裡的網址 → 完整網址。不是外站的回 nil。
+  static func address(_ raw: String) -> String? {
+    var text = unescape(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     if text.hasPrefix("//") { text = "https:" + text }
     guard text.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil,
       var parts = URLComponents(string: text), parts.host?.isEmpty == false

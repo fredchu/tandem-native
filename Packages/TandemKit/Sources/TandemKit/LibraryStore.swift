@@ -49,6 +49,8 @@ public final class LibraryStore {
   public private(set) var policy = StoragePolicy()
   @ObservationIgnored var wifi = false
   @ObservationIgnored var loadPage: (@MainActor (WKWebView, LocalReader) -> Void)?
+  @ObservationIgnored var preparesReader = false
+  @ObservationIgnored var spareReader: (local: LocalReader, view: WKWebView)?
   @ObservationIgnored var patience = Duration.seconds(10)  // 使用者點了之後最多等多久
   @ObservationIgnored var interruptAt: Int?
   @ObservationIgnored var pause: ((String) async -> Void)?  // 測試用：背景工作 check、load、save 動手前先停一下
@@ -93,6 +95,8 @@ public final class LibraryStore {
       }
       path.start(queue: DispatchQueue(label: "Tandem.Network"))
     }
+    preparesReader = true
+    prepareReader(after: .seconds(1))  // 讓書櫃先出來
     Task { await refresh() }
   }
   // 系統說的網路狀態只用來決定抓不抓圖、要不要在背景更新，不拿來擋使用者的動作。

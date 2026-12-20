@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Testing
 
 @testable import TandemKit
@@ -260,6 +261,31 @@ struct OutsideAddressTests {
     #expect(try await body("<img src='/api/img/a.png' srcset='https://a.example/2.png 2x'>") == "<img src=\"/api/img/a.png\">")
     let plain = "<p>字 &amp; <img src='/api/img/a.png'><video><source src='https://a.example/v.mp4'></video></p>"
     #expect(try await body(plain) == plain)
+  }
+  // 寬高照顯示時的方向；讀不出來的不給，網頁照舊等它。
+  @Test func sizesFollowTheWayPicturesAreShown() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func photo(_ name: String, turned: Int) throws -> URL {
+      let file = folder.appending(path: name)
+      let context = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+      let out = try #require(CGImageDestinationCreateWithURL(file as CFURL, "public.jpeg" as CFString, 1, nil))
+      CGImageDestinationAddImage(out, try #require(context.makeImage()), [kCGImagePropertyOrientation: turned] as CFDictionary)
+      #expect(CGImageDestinationFinalize(out))
+      return file
+    }
+    let flat = try photo("flat.jpg", turned: 1), turned = try photo("turned.jpg", turned: 6)
+    let svg = folder.appending(path: "c.svg")
+    try Data("<svg xmlns='http://www.w3.org/2000/svg' width='5' height='6'/>".utf8).write(to: svg)
+    #expect(Outside.size(of: flat) == [40, 30] && Outside.size(of: turned) == [30, 40])
+    #expect(Outside.size(of: svg) == nil && Outside.size(of: folder.appending(path: "none.png")) == nil)
+    let html = "<!-- <img src='/c'> --><img src='/api/img/a.png?x=1&amp;y=2'><img src='/api/img/a.png?x=1&amp;y=2'><IMG SRC=/none>"
+    let data = try JSONSerialization.data(withJSONObject: ["html": html])
+    let made = await Outside.localized(data) { $0 == "/api/img/a.png?x=1&y=2" ? [40, 30] : nil }
+    let doc = try #require(try JSONSerialization.jsonObject(with: made) as? [String: Any])
+    #expect(doc["html"] as? String == html)
+    #expect(doc["sizes"] as? [String: [Int]] == ["/api/img/a.png?x=1&y=2": [40, 30]])
   }
   @Test(arguments: [
     "https://127.0.0.1/a", "https://localhost/a", "https://localhost./a", "https://10.0.0.1/a", "https://192.168.0.18/a",

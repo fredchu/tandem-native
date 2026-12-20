@@ -5,14 +5,14 @@ import WebKit
 @MainActor
 final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler
 {
-  static let page = URL(string: "tandem://local/index.html")!
+  nonisolated static let page = URL(string: "tandem://local/index.html")!
   private let root: URL
-  private var content: Content
+  private var content: Content?  // 預先備好的頁面還不知道要給哪一篇
+  private(set) var isLoaded = false
   private var resources = [String: URL]()
   private var waiting = Set<ObjectIdentifier>()  // 等著抓那一章的請求
   var fetchChapter: ((Int) async -> Trouble?)?
-  init(content: Content, root: URL) {
-    self.content = content
+  init(root: URL) {
     self.root = root
     super.init()
     for name in ["index.html", "reader.css", "reader.js"] {
@@ -26,11 +26,14 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
         }
       }
     }
-    add(content)
+  }
+  func use(_ new: Content) {
+    content = new
+    add(new)
   }
   // 同一版檔案補了新圖時更新對照。回傳是否真的多了東西。
   @discardableResult func add(_ new: Content) -> Bool {
-    guard new.folder == content.folder else { return false }
+    guard new.folder == content?.folder else { return false }
     let before = resources.count
     content = new
     for path in new.files.keys {
@@ -41,13 +44,18 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     return resources.count > before
   }
   // 內文寫的網址和 WebKit 要的網址，編碼方式可能不同，一律解開再比。
-  private static func key(_ path: String) -> String { path.removingPercentEncoding ?? path }
+  nonisolated private static func key(_ path: String) -> String { path.removingPercentEncoding ?? path }
   func file(for url: URL) -> URL? {
-    guard url.scheme == "tandem", url.host == "local" else { return nil }
-    return resources[
-      Self.key(url.path(percentEncoded: true) + (url.query.map { "?" + $0 } ?? ""))]
+    Self.file(for: url, in: resources)
   }
-  func load(_ view: WKWebView) { view.load(URLRequest(url: Self.page)) }
+  nonisolated private static func file(for url: URL, in resources: [String: URL]) -> URL? {
+    guard url.scheme == "tandem", url.host == "local" else { return nil }
+    return resources[key(url.path(percentEncoded: true) + (url.query.map { "?" + $0 } ?? ""))]
+  }
+  func load(_ view: WKWebView) {
+    isLoaded = false
+    view.load(URLRequest(url: Self.page))
+  }
   func makeView() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -92,11 +100,11 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
   private func missingChapter(_ url: URL) -> Int? {
     let parts = url.pathComponents
     guard url.scheme == "tandem", url.host == "local", parts.count == 5,
-      parts[1] == "api", parts[2] == "doc", let n = Int(parts[4]), content.rest?.contains(n) == true || content.lost?.contains(n) == true
+      parts[1] == "api", parts[2] == "doc", let n = Int(parts[4]), content?.rest?.contains(n) == true || content?.lost?.contains(n) == true
     else { return nil }
     return n
   }
-  // 內文先在背景把外站圖的網址換成本機的，再交出去。
+  // 內文先在背景把外站圖的網址換成本機的，附上每張圖的寬高，再交出去。
   private func reply(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL) {
     guard url.path.hasPrefix("/api/md/") || url.path.hasPrefix("/api/doc/") else {
       return answer(task, url, file, try? Data(contentsOf: file, options: .mappedIfSafe))
@@ -104,14 +112,16 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     let key = ObjectIdentifier(task)
     waiting.insert(key)
     Task {
-      let data = await Self.text(file)
+      let data = await Self.text(file, resources)
       guard waiting.remove(key) != nil else { return }
       answer(task, url, file, data)
     }
   }
-  @concurrent private static func text(_ file: URL) async -> Data? {
+  @concurrent private static func text(_ file: URL, _ resources: [String: URL]) async -> Data? {
     guard let data = try? Data(contentsOf: file) else { return nil }
-    return await Outside.localized(data)
+    return await Outside.localized(data) { src in
+      URL(string: src, relativeTo: page).flatMap { Self.file(for: $0.absoluteURL, in: resources) }.flatMap(Outside.size(of:))
+    }
   }
   private func answer(_ task: any WKURLSchemeTask, _ url: URL, _ file: URL, _ data: Data?) {
     guard let data else {
@@ -158,7 +168,10 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     action.request.url == Self.page
       && action.targetFrame?.isMainFrame == true ? .allow : .cancel
   }
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?() }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    isLoaded = true
+    loaded?()
+  }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { terminated?() }
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
