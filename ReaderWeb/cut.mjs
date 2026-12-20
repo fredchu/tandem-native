@@ -58,6 +58,21 @@ export async function slowBook(t,assets,{wait=1500,kinds=['wide','tall','small',
   },[at,layout])
   return p
 }
+// 這一頁完整看得到的第一行和最後一行，是整章的第幾行字。圖大小變了，行的編號不變
+export const lines=p=>p.evaluate(()=>{
+  const m=measure(),walker=document.createTreeWalker(document.querySelector('main .bk'),NodeFilter.SHOW_TEXT),range=document.createRange(),seen=[]
+  let at=-1
+  for(let n;n=walker.nextNode();){
+    if(!n.data.trim())continue
+    range.selectNodeContents(n)
+    let last=-1e9
+    for(const c of range.getClientRects()){
+      if(c.top-last>3){at++;last=c.top}
+      if(c.top>=m.shown[0]-1.5&&c.bottom<=m.shown[1]+1.5)seen.push(at)
+    }
+  }
+  return {first:seen[0],last:seen.at(-1)}
+})
 // 現在這一頁哪裡不對。空字串＝沒事
 export async function cuts(p){
   const m=await p.evaluate(()=>measure())

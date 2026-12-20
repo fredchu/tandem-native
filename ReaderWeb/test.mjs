@@ -2,7 +2,7 @@ import {webkit} from 'playwright'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {slowBook,cuts} from './cut.mjs'
+import {slowBook,cuts,lines} from './cut.mjs'
 const assets='../Packages/TandemKit/Sources/TandemKit/Reader/'
 const base='http://127.0.0.1:'+Number(process.env.PORT||18768)
 const read=name=>readFileSync(assets+name,'utf8')
@@ -720,6 +720,32 @@ for(const kind of ['lost','pair','unknown','wide','tall'])test('圖晚到時單�
     assert.ok(Math.abs(await p.evaluate(()=>measure().scroll)-next)<2)
     await ok('到齊後往後'+i)
   }
+})
+// 圖在翻頁途中到：下一頁要接著上一頁的最後一行，不漏也不重複
+for(const kinds of [['lost'],['pair'],['unknown'],['lost','wide','pair','unknown','tall']])test('翻頁途中圖到了不漏字不重複：'+kinds.join('、'),async t=>{
+  for(const wait of [700,1100,1500]){
+    const p=await slowBook(t,assets,{wait,kinds})
+    for(let i=1;i<=7;i++){
+      const a=await lines(p)
+      await p.evaluate(()=>tapAt(360))
+      await p.waitForTimeout(260)
+      const b=await lines(p)
+      if(a.last!=null&&b.first!=null)assert.equal(b.first-a.last,1,`圖等 ${wait}，第 ${i} 次翻頁`)
+    }
+  }
+})
+// 停著不動時圖才到：第一行不可以換掉，下緣要重算
+for(const [kinds,turns] of [[['unknown'],0],[['unknown'],3],[['unknown'],5],[['lost','wide','pair','unknown','tall'],4]])test(`停著等圖到，第一行不變：${kinds.join('、')}，先翻 ${turns} 頁`,async t=>{
+  const p=await slowBook(t,assets,{wait:4500,kinds})
+  for(let i=0;i<turns;i++){await p.evaluate(()=>tapAt(360));await p.waitForTimeout(280)}
+  await p.waitForTimeout(250)
+  const a=await lines(p)
+  const arrived=()=>p.evaluate(()=>[...document.querySelectorAll('main img')].filter(i=>i.naturalWidth||i.classList.contains('broken')).length)
+  assert.equal(await arrived(),0)
+  await p.waitForTimeout(6000)
+  assert.ok(await arrived()>0)
+  assert.equal((await lines(p)).first,a.first)
+  assert.equal(await cuts(p),'')
 })
 // 鄰章的圖知道寬高、來得慢：滑進來那一頁要連圖都在。章首、章尾各有一張，中間也有
 for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['還沒備好就翻',360,1,true]])test('滑進來的頁不缺圖：'+name,async t=>{
