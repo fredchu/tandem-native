@@ -24,7 +24,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     if(queue.length&&!finish&&!crossing)turn(queue.shift()!)
   }
   let direction=0,width=0,chapter=-1,offset=0
-  let start:{x:number,y:number,time:number,last:number,when:number,v:number}|undefined
+  let start:{x:number,y:number,time:number,last:number,when:number,v:number,dragged:boolean}|undefined
   const translate=(x:number)=>'translate3d('+x+'px,0,0)'
   // 複製文字時瀏覽器不會複製 CSS Highlight，僅在預覽顯示期間加上對應範圍。
   const mirrored:(()=>void)[]=[]
@@ -192,7 +192,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     finish?.()
     const t=e.touches[0],time=performance.now()
     start=current()?.flow==='page'&&(!loading()||crossing)&&e.touches.length===1&&t.clientX>24&&getSelection()?.isCollapsed
-      ?{x:t.clientX,y:t.clientY,time,last:t.clientX,when:time,v:0}:undefined
+      ?{x:t.clientX,y:t.clientY,time,last:t.clientX,when:time,v:0,dragged:false}:undefined
     if(!start&&direction)settle(false)
   },{passive:true})
   function cancel(){
@@ -206,6 +206,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     const x=t.clientX,dx=x-s.x,dy=t.clientY-s.y,now=performance.now()
     if(!getSelection()?.isCollapsed||(!direction&&s.last===s.x&&now-s.time>500))return cancel()
     if(!direction&&(Math.abs(dx)<8||Math.abs(dx)<Math.abs(dy)*1.5))return
+    s.dragged=true
     if(x!==s.last){
       s.v=(x-s.last)/Math.max(8,now-s.when)
       s.last=x;s.when=now
@@ -219,6 +220,11 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
     else if((crossing||reduced().matches)&&commit)turn(d)
   }
   host.addEventListener('touchmove',e=>drag(e.touches[0],false),{passive:true})
-  host.addEventListener('touchend',e=>{drag(e.changedTouches[0],true);start=undefined})
+  host.addEventListener('touchend',e=>{
+    drag(e.changedTouches[0],true)
+    // WebKit 可能在放手後補送 click。只取消這根手指的預設點擊，不擋下一次點按。
+    if(start?.dragged)e.preventDefault()
+    start=undefined
+  },{passive:false})
   return {turn,clear,prepare,schedule,crossing:()=>crossing,busy:()=>!!direction}
 }

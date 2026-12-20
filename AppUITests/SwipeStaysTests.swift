@@ -204,4 +204,45 @@ nonisolated final class SwipeStaysTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
         XCTAssertTrue(row.waitForExistence(timeout: 5))
     }
+    @MainActor private func dragAndHold(_ point: XCUICoordinate) {
+        let end = point.withOffset(CGVector(dx: -web.frame.width * 0.1, dy: 0))
+        point.press(forDuration: 0.05, thenDragTo: end, withVelocity: 200, thenHoldForDuration: 0.35)
+    }
+
+    @MainActor func testDragTextIsNotATap() {
+        open()
+        choose("閱讀方式", "單欄翻頁")
+        hideBars()
+        let middle = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        dragAndHold(middle)
+        usleep(400_000) // 等 WebKit 合成的點擊送到
+        XCTAssertFalse(app.buttons["顯示設定"].exists)
+        XCTAssertFalse(app.buttons["reader.fromHere"].exists)
+        dragAndHold(middle)
+        middle.tap()
+        XCTAssertTrue(app.buttons["顯示設定"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor func testDragImageIsNotATap() {
+        continueAfterFailure = false
+        let app = self.app
+        app.launchArguments = ["-server", "http://localhost:18772", "-fresh", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        app.tabBars.buttons["搜尋"].tap()
+        list.tap()
+        list.typeText("有圖的一篇")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '有圖的一篇'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let image = web.images["海"]
+        XCTAssertTrue(image.waitForExistence(timeout: 15))
+        choose("閱讀方式", "單欄翻頁")
+        let point = image.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
+        dragAndHold(point)
+        usleep(400_000)
+        XCTAssertFalse(app.images["圖片"].exists)
+        dragAndHold(point)
+        point.tap()
+        XCTAssertTrue(app.images["圖片"].waitForExistence(timeout: 3))
+    }
 }

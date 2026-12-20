@@ -317,3 +317,30 @@ test('橫放大字的章標題不可切半行',async t=>{
   })
   assert.ok(inside)
 })
+
+test('只取消拖頁手勢衍生的點擊，下一次點按、多指及系統取消不受影響',async t=>{
+  const p=await paged(t)
+  const results=await p.evaluate(async()=>{
+    const m=document.querySelector('main')
+    const touch=(type,x,count=1)=>{
+      const point={clientX:x,clientY:200}
+      return m.dispatchEvent(Object.assign(new Event('touch'+type,{cancelable:true}),{
+        touches:type==='end'||type==='cancel'?[]:Array(count).fill(point),changedTouches:[point]}))
+    }
+    const tap=()=>{touch('start',190);return touch('end',190)}
+    touch('start',230);touch('move',190)
+    await new Promise(done=>setTimeout(done,150))
+    const back=touch('end',190)
+    const next=tap()
+    touch('start',270);touch('move',100)
+    const turn=touch('end',100)
+    const after=tap()
+    touch('start',230);touch('move',190);touch('cancel',190)
+    const cancel=tap()
+    touch('start',230);touch('move',190);touch('start',190,2)
+    const multi=touch('end',190)
+    return [back,next,turn,after,cancel,multi,tap()]
+  })
+  // dispatchEvent 回傳 false 表示這次 touchend 取消了瀏覽器預設動作。
+  assert.deepEqual(results,[false,true,false,true,true,true,true])
+})
