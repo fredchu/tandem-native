@@ -124,6 +124,7 @@ export function listening(host:HTMLElement,tools:{
   return {
     api:{listen,back:()=>listen(cue,playing,true)},
     check,opened,following,keep,
+    cue:()=>cue,
     stop(){clearTimeout(gliding);gliding=0},
     gliding:()=>gliding>0||Date.now()-landedAt<400,  // 捲完的尾巴也算自己捲的
     scrolled(){scrolledAt=Date.now();check()},
