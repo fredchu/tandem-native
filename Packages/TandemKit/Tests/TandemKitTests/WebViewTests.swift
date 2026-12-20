@@ -928,6 +928,40 @@
       await wait { await notice(session).contains("打不開") || session.chapter == 2 }
       await session.close()
     }
+    // 單欄換章：滑動停在最後一格時的畫面，跟停下後一模一樣；那一章的樣式檔只管那一章。
+    @Test(arguments: [0, 2]) func turningToAnotherChapterDoesNotJump(_ from: Int) async throws {
+      let html = (0..<30).map { "<p>樣式章第\($0)段，清晨的河岸有鳥兒飛過。</p>" }.joined()
+      await server.set(books: ["a": 3])
+      await server.set(ids: ["a"])
+      await server.set(raw: [
+        "/api/doc/a/1": #"{"html":"\#(html)","styles":["/api/css/a/one.css"],"inline":"","bodyClass":""}"#,
+        "/api/css/a/one.css": ".bk p{margin:0 0 31px;text-indent:3em}",
+      ])
+      let s = await store()
+      s.update("a") { $0.local = Position(ch: from, frac: from == 0 ? 1 : 0, all: 0.5, at: 100) }
+      let session = try await s.openReader("a")
+      session.apply(style("sans", pages: true))
+      await show(session)
+      try await Task.sleep(for: .milliseconds(600))
+      let indent = "const p=document.querySelector('main p');return getComputedStyle(p).textIndent"
+      #expect(await js(session, indent) as? String == "0px")
+      _ = await js(
+        session,
+        "document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:\(from == 0 ? 370 : 20),clientY:300,bubbles:true}));window.held=document.getAnimations();for(const a of held){a.pause();a.currentTime=a.effect.getTiming().duration}"
+      )
+      #expect(await js(session, "return held.length") as? Int == 2)
+      #expect(await js(session, indent) as? String == "0px")  // 滑動中，原來那章不可以被改到
+      try await Task.sleep(for: .milliseconds(300))
+      let last = try await session.webView.takeSnapshot(configuration: nil).pngData()
+      _ = await js(session, "for(const a of held)a.finish()")
+      await wait { session.chapter == 1 }
+      try await Task.sleep(for: .milliseconds(500))
+      let after = try await session.webView.takeSnapshot(configuration: nil).pngData()
+      #expect(last == after)
+      #expect(await js(session, indent) as? String == "51px")
+      #expect(await js(session, "return document.querySelector('main').innerText") as? String != "")
+      await session.close()
+    }
     @Test func choosingThereWaitsForTheMissingChapter() async throws {
       let (s, session) = try await halfBook()
       s.update("a") { $0.conflict = Position(ch: 5, all: 0.9, at: 200) }

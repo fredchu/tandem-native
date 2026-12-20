@@ -274,6 +274,13 @@ body { margin:0; background:var(--card); font-family:var(--sans) }
 #note[hidden], #note button[hidden] { display:none }
 #note p { flex:1 1 100%; margin:0 }
 #note button { min-height:44px; padding:0; background:none; border:0; color:var(--ink); font:600 16px var(--sans); text-decoration:underline; text-underline-offset:4px }
+.card.under { z-index:-3 }
+/* 白紙：兩頁中間的細縫不可以透出底下備好的字 */
+.sheet { position:absolute; inset:0; z-index:-2; background:var(--card) }
+.card.under.next { z-index:-1 }
+/* 章名頁蓋著等下一章，手指要點得到底下的內文卡 */
+.card.under.over { z-index:1; pointer-events:none }
+#note { z-index:2 }
 .deckapp[data-flow='page'] { overflow:hidden; isolation:isolate }
 .deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform }
 /* 橫放大字：超過半頁高的行會被引擎當成大圖，章標題也會被截斷。 */

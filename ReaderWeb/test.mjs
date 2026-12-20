@@ -5,13 +5,13 @@ import {readFileSync} from 'node:fs'
 const assets='../Packages/TandemKit/Sources/TandemKit/Reader/'
 const base='http://127.0.0.1:'+Number(process.env.PORT||18768)
 const read=name=>readFileSync(assets+name,'utf8')
-async function page(t,script){
+async function page(t,script,open=false){  // open：拿掉安全限制，才載得到測試用的樣式檔與圖
   const browser=await webkit.launch()
   t.after(()=>browser.close())
   const p=await browser.newPage({viewport:{width:390,height:650}})
   await p.route('**/*',r=>r.request().url().startsWith(base+'/api/')?r.continue():r.abort())
   await p.goto(base+'/api/library')
-  await p.setContent(read('index.html').replace(/<script.*?<\/script>/g,'').replace('<link rel="stylesheet" href="reader.css">','<style>'+read('reader.css')+'</style>'))
+  await p.setContent(read('index.html').replace(/<script.*?<\/script>/g,'').replace(open?/<meta http-equiv.*?>/:'','').replace('<link rel="stylesheet" href="reader.css">','<style>'+read('reader.css')+'</style>'))
   await p.exposeFunction('localRead',async path=>{
     if(!path.startsWith('/api/'))throw Error('非本機路徑')
     return (await fetch(base+path)).text()
@@ -368,4 +368,334 @@ for(const layout of ['scroll','pages'])test('圖很慢時字先出來，圖補�
     const r=i.getBoundingClientRect()
     return i.hasAttribute('width')||i.hasAttribute('data-held')||Math.abs(r.width/r.height-i.naturalWidth/i.naturalHeight)>.02
   }).length),0)
+})
+
+test('只取消拖頁手勢衍生的點擊，下一次點按、多指及系統取消不受影響',async t=>{
+  const p=await paged(t)
+  const results=await p.evaluate(async()=>{
+    const m=document.querySelector('main')
+    const touch=(type,x,count=1)=>{
+      const point={clientX:x,clientY:200}
+      return m.dispatchEvent(Object.assign(new Event('touch'+type,{cancelable:true}),{
+        touches:type==='end'||type==='cancel'?[]:Array(count).fill(point),changedTouches:[point]}))
+    }
+    const tap=()=>{touch('start',190);return touch('end',190)}
+    touch('start',230);touch('move',190)
+    await new Promise(done=>setTimeout(done,150))
+    const back=touch('end',190)
+    const next=tap()
+    touch('start',270);touch('move',100)
+    const turn=touch('end',100)
+    const after=tap()
+    touch('start',230);touch('move',190);touch('cancel',190)
+    const cancel=tap()
+    touch('start',230);touch('move',190);touch('start',190,2)
+    const multi=touch('end',190)
+    return [back,next,turn,after,cancel,multi,tap()]
+  })
+  // dispatchEvent 回傳 false 表示這次 touchend 取消了瀏覽器預設動作。
+  assert.deepEqual(results,[false,true,false,true,true,true,true])
+})
+
+// ---------- 換章：停下前最後一格與停下後要一模一樣 ----------
+// 章 0、1、4 好幾頁，章 2 一頁放得下，章 3 有自己的樣式檔（字距、留白都不同），章 1 有標題與圖
+async function chapters(t,{wait=0,at=0,pos=null,layout='pages'}={}){
+  const p=await page(t,read('reader.js'),true)
+  await p.route(base+'/api/css/own*',async r=>{
+    await new Promise(done=>setTimeout(done,60))
+    await r.fulfill({contentType:'text/css',body:'.bk{letter-spacing:1px}.bk p, .bk li{margin:0 0 31px;text-indent:3em}@media (min-width:1px){.bk h2{font-size:40px}}'})
+  })
+  await p.evaluate(async([wait,at,pos,layout])=>{
+    const lines=(n,count)=>Array.from({length:count},(_,i)=>`<p>章${n}第${i}段，${'清晨的河岸有鳥兒飛過，船慢慢靠岸。'.repeat(i%3+1)}</p>`).join('')
+    const picture='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="130"><rect width="200" height="130" fill="teal"/></svg>')
+    const html=[lines(0,31),'<h2>第二章的標題</h2>'+lines(1,12)+`<img src="${picture}">`+lines(1,21),lines(2,2),'<h2>有樣式的章</h2>'+lines(3,27),lines(4,40)]
+    window.wait=wait
+    window.fetch=async path=>{
+      const n=Number(path.split('/').pop())
+      await new Promise(done=>setTimeout(done,window.wait))
+      return new Response(JSON.stringify({styles:n===3?['/api/css/own']:[],bodyClass:'',inline:n===3?'.bk{color:rgb(0,0,200)}':'',html:html[n]}))
+    }
+    window.sent=[]
+    window.webkit={messageHandlers:{reader:{postMessage:m=>sent.push(m)}}}
+    window.look={theme:'day',fontSize:17,lineHeight:1.85,topInset:20,bottomInset:30,typography:{layout}}
+    await reader.start({id:'jump',kind:'epub',chapters:html.map((_,i)=>({title:'章名'+i,chars:900}))},[],{ch:at,...pos},look)
+    const m=document.querySelector('main')
+    window.drag=(type,x)=>m.dispatchEvent(Object.assign(new Event('touch'+type,{cancelable:true}),{
+      touches:[{clientX:x,clientY:210}],changedTouches:[{clientX:x,clientY:210}]}))
+    window.tapAt=x=>m.dispatchEvent(new MouseEvent('click',{clientX:x,clientY:250,bubbles:true}))
+    // 畫面正中央最上面那張卡看得到的每一行：字與上緣（裁掉的不算）
+    window.lines=()=>{
+      const card=document.elementsFromPoint(195,320).find(e=>e.closest('.card'))?.closest('.card')
+      if(!card)return ['沒有內文卡']
+      const box=card.getBoundingClientRect(),bk=card.querySelector('.bk'),y=bk.getBoundingClientRect().top
+      const edge=[...bk.style.clipPath.matchAll(/ (-?[\d.]+)px/g)].map(x=>Number(x[1])+y)
+      const top=Math.max(box.top,edge[0]??-1e9),bottom=Math.min(box.bottom,edge[2]??1e9)
+      const out=[],walker=document.createTreeWalker(bk,NodeFilter.SHOW_TEXT),r=document.createRange()
+      for(let n;n=walker.nextNode();){
+        r.selectNodeContents(n)
+        for(const c of r.getClientRects())if(c.bottom>top&&c.top<bottom)out.push(n.data.slice(0,9)+' '+Math.round(c.left)+','+c.top.toFixed(1))
+      }
+      return out
+    }
+    // 停在動畫最後一格
+    window.freeze=()=>{window.held=document.getAnimations();for(const a of held){a.pause();a.currentTime=a.effect.getTiming().duration}}
+    window.release=()=>{for(const a of held)a.finish()}
+  },[wait,at,pos,layout])
+  await p.waitForTimeout(450)
+  return p
+}
+const frame=async p=>({lines:await p.evaluate(()=>lines()),shot:(await p.screenshot()).toString('base64')})
+// act 做完就把動畫停在最後一格，拍一張；放它停下，再拍一張
+async function compare(p,act,name){
+  await p.evaluate(act)
+  await p.evaluate(()=>freeze())
+  await p.waitForTimeout(150)
+  assert.ok(await p.evaluate(()=>held.length),name+'：沒有滑動')
+  const last=await frame(p)
+  await p.evaluate(()=>release())
+  await p.waitForTimeout(60)
+  const soon=await frame(p)
+  await p.waitForTimeout(500)
+  const after=await frame(p)
+  assert.deepEqual(last.lines,after.lines,name+'：行與位置')
+  assert.deepEqual(soon.lines,after.lines,name+'：剛停下時')
+  assert.ok(last.shot===after.shot&&soon.shot===after.shot,name+'：像素')
+  return after
+}
+const chapter=p=>p.evaluate(()=>reader.currentPos().ch)
+
+for(const [name,at,pos,x,to] of [
+  ['往後',0,{frac:1},360,1],['往回',1,null,30,0],['往後到一頁的短章',1,{frac:1},360,2],['往回到一頁的短章',3,null,30,2],
+  ['往後到有樣式的章',2,null,360,3],['往回到有樣式的章',4,null,30,3],
+])test('換章不跳，'+name,async t=>{
+  const p=await chapters(t,{at,pos})
+  await compare(p,`tapAt(${x})`,name)
+  assert.equal(await chapter(p),to)
+  if(to<at)assert.ok(await p.evaluate(()=>{const m=document.querySelector('main');return m.scrollTop>=m.scrollHeight-m.clientHeight-2}))
+})
+test('換章不跳，慢拖與快甩',async t=>{
+  const p=await chapters(t,{at:1})
+  for(const [d,to] of [[1,0],[-1,1],[1,0]]){
+    await p.evaluate(d=>{drag('start',200-d*60);drag('move',200);drag('move',200+d*90)},d)
+    await p.waitForTimeout(250)
+    await compare(p,`drag('end',${200+d*90})`,'慢拖 '+d)
+    assert.equal(await chapter(p),to)
+  }
+  await compare(p,"drag('start',210);drag('move',190);drag('end',180)",'快甩')
+  assert.equal(await chapter(p),1)
+})
+test('單欄按上一章、下一章也用滑的，停下前後相同，都到章首',async t=>{
+  const p=await chapters(t,{at:1,pos:{frac:.5}})
+  for(const to of [2,3,2,1,0]){
+    await p.evaluate(to=>{window.going=reader.jump(to,null,null)},to)
+    await p.waitForFunction(()=>document.getAnimations().length,null,{timeout:1500})
+    await compare(p,'0','按到章 '+to)
+    assert.deepEqual(await p.evaluate(async()=>{await going;return [reader.currentPos().ch,document.querySelector('main').scrollTop]}),[to,0])
+  }
+})
+// 每一格記下畫面正中央看到什麼
+const watch=p=>p.evaluate(()=>{
+  window.seen=[]
+  // 取樣點剛好落在兩頁中間的細縫時不算
+  const seam=()=>[...document.querySelectorAll('.card')].some(c=>{const r=c.getBoundingClientRect();return Math.min(Math.abs(r.left-195),Math.abs(r.right-195))<1})
+  // 滑動中兩張卡要一直緊貼
+  window.gap=0
+  const look=()=>{const l=lines().join('|');if(seen.at(-1)!==l&&!seam())seen.push(l);if(document.getAnimations().length){const [x,y]=[document.querySelector('main'),document.querySelector('.next')].map(c=>c.getBoundingClientRect().left);gap=Math.max(gap,Math.abs(Math.abs(x-y)-390))};window.looking=requestAnimationFrame(look)}
+  look()
+})
+for(const [name,reduce] of [['滑動',false],['減少動態效果',true]])test('下一章來得慢，只會看到原頁、章名頁、正確的頁：'+name,async t=>{
+  const p=await chapters(t,{at:1,wait:350})
+  if(reduce)await p.emulateMedia({reducedMotion:'reduce'})
+  // 讓預備好的作廢，從頭載
+  await p.evaluate(()=>{reader.apply({...look,fontSize:18})})
+  await p.waitForTimeout(40)
+  const before=(await frame(p)).lines.join('|')
+  await watch(p)
+  await p.evaluate(()=>tapAt(30))
+  await p.waitForTimeout(1500)
+  const after=(await frame(p)).lines.join('|')
+  assert.equal(await chapter(p),0)
+  // 滑動中同一行的左右位置會變，只比字與高度
+  const plain=s=>s.replace(/ -?\d+,/g,' ')
+  const extra=[...new Set((await p.evaluate(()=>seen)).map(plain))].filter(s=>s!==plain(before)&&s!==plain(after)&&!/^章名0 [\d.]+$/.test(s))
+  assert.deepEqual(extra,[])
+  assert.ok(await p.evaluate(()=>gap)<1)
+  assert.equal(await p.locator('.card').first().evaluate(m=>m.tagName),'MAIN')
+})
+test('捲動讀法換章：等定位好才換上去，不露出白頁與錯的位置',async t=>{
+  const p=await chapters(t,{at:0,layout:'scroll',wait:80})
+  await p.route(base+'/api/img/slow',async r=>{
+    await new Promise(done=>setTimeout(done,300))
+    await r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500"/>'})
+  })
+  await p.evaluate(()=>{
+    const old=window.fetch
+    window.fetch=async path=>{
+      const d=await (await old(path)).json()
+      d.html='<img src="/api/img/slow">'+d.html
+      return new Response(JSON.stringify(d))
+    }
+  })
+  const before=(await frame(p)).lines.join('|')
+  await watch(p)
+  await p.evaluate(()=>reader.jump(4,{off:600}))
+  await p.waitForTimeout(400)
+  const after=(await frame(p)).lines.join('|')
+  assert.deepEqual((await p.evaluate(()=>seen)).filter(s=>s!==before&&s!==after),[])
+  assert.notEqual(before,after)
+})
+test('章節專屬樣式只管自己那一章，滑動中與換章後都不外漏',async t=>{
+  const p=await chapters(t,{at:2})
+  const color=()=>p.evaluate(()=>[...document.querySelectorAll('.bk')].filter(b=>b.textContent.startsWith('章2')).map(b=>getComputedStyle(b.querySelector('p')).textIndent+getComputedStyle(b).color))
+  const plain=await color()
+  await p.evaluate(()=>{drag('start',300);drag('move',120)})
+  await p.waitForTimeout(200)
+  assert.deepEqual([...new Set(await color())],[...new Set(plain)])
+  assert.ok(!plain[0].startsWith('51px'))
+  await p.evaluate(()=>drag('end',120))
+  await p.waitForTimeout(500)
+  const styled=()=>p.evaluate(()=>{const b=document.querySelector('main .bk');return [getComputedStyle(b.querySelector('p')).textIndent,getComputedStyle(b).color,getComputedStyle(b.querySelector('h2')||b).fontSize]})
+  assert.deepEqual(await styled(),['51px','rgb(0, 0, 200)','40px'])
+  await p.evaluate(()=>tapAt(30))
+  await p.waitForTimeout(600)
+  assert.deepEqual([...new Set(await color())],[...new Set(plain)])
+})
+test('進度只在翻過去才記：彈回不記，跨章記一次',async t=>{
+  const p=await chapters(t,{at:1})
+  const saved=()=>p.evaluate(()=>sent.filter(m=>m.user).map(m=>m.position.ch))
+  await p.evaluate(()=>{sent.length=0;drag('start',200);drag('move',240)})
+  await p.waitForTimeout(200)
+  await p.evaluate(()=>drag('end',240))
+  await p.waitForTimeout(500)
+  assert.deepEqual(await saved(),[])
+  assert.equal(await chapter(p),1)
+  await p.evaluate(()=>tapAt(30))
+  await p.waitForTimeout(700)
+  assert.deepEqual(await saved(),[0])
+})
+test('下一章的畫線在滑進來時就在',async t=>{
+  const p=await chapters(t,{at:0,pos:{frac:1}})
+  await p.evaluate(()=>reader.setMarks([{id:'a',item:'jump',ch:1,start:10,end:30,quote:'',note:'x',color:'',updated:1}]))
+  await compare(p,'tapAt(360)','有畫線')
+  assert.equal(await p.evaluate(()=>CSS.highlights.get('mark').size),1)
+})
+test('下一章抓不到：留在原頁並說明，不留章名頁',async t=>{
+  const p=await chapters(t,{at:1})
+  const before=await frame(p)
+  await p.evaluate(()=>{window.fetch=async()=>new Response('{}',{status:503});reader.apply({...look,fontSize:18});reader.apply(look)})
+  await p.waitForTimeout(400)
+  await p.evaluate(()=>tapAt(30))
+  await p.waitForTimeout(700)
+  assert.deepEqual((await frame(p)).lines,before.lines)
+  assert.equal(await p.locator('#note').isVisible(),true)
+  assert.equal(await chapter(p),1)
+})
+test('換章不跳：三種字體、放大字、簡轉繁',async t=>{
+  const p=await chapters(t,{at:0,pos:{frac:1}})
+  for(const [font,fontSize] of [['serif',17],['kai',22],['sans',30]]){
+    await p.evaluate(async([font,fontSize])=>{reader.apply({...look,fontSize,typography:{layout:'pages',font}});await reader.jump(0,{frac:1})},[font,fontSize])
+    await p.waitForTimeout(500)
+    await compare(p,'tapAt(360)',font+' 往後')
+    await p.waitForTimeout(300)
+    await compare(p,'tapAt(30)',font+' 往回')
+  }
+  await p.evaluate(async()=>{await reader.convert(true);await reader.jump(0,{frac:1})})
+  await p.waitForTimeout(500)
+  await compare(p,'tapAt(360)','轉換後往後')
+  assert.equal(await chapter(p),1)
+})
+for(const gap of [0,60,140,300])test('連翻跨好幾章，每一格都是原頁、章名頁或該章正確的頁，間隔 '+gap,async t=>{
+  const p=await chapters(t,{at:0,pos:{frac:1}})
+  await p.evaluate(()=>{window.fetch=async path=>{
+    const n=Number(path.split('/').pop())
+    await new Promise(done=>setTimeout(done,30))
+    return new Response(JSON.stringify({styles:n%2?['/api/css/own']:[],bodyClass:'',inline:'',html:'<p>短章'+n+'，清晨的河岸。</p>'}))
+  };return reader.start({id:'short',kind:'epub',chapters:Array.from({length:6},(_,i)=>({title:'章名'+i,chars:9}))},[],null,look)})
+  await p.waitForTimeout(400)
+  const right=[]
+  for(let n=0;n<5;n++){
+    await p.evaluate(n=>reader.jump(n,{frac:0}),n)
+    right.push(await p.evaluate(()=>lines().join('|').replace(/ -?\d+,/g,' ')))
+  }
+  await p.evaluate(()=>reader.jump(0,{frac:0}))
+  await p.waitForTimeout(400)
+  await watch(p)
+  for(const x of [360,30]){
+    for(let i=0;i<4;i++){await p.evaluate(x=>tapAt(x),x);await p.waitForTimeout(gap)}
+    await p.waitForTimeout(1500)
+    assert.equal(await chapter(p),x>200?4:0)
+  }
+  assert.ok(await p.evaluate(()=>gap)<1)
+  const seen=[...new Set((await p.evaluate(()=>seen)).map(s=>s.replace(/ -?\d+,/g,' ')))]
+  assert.deepEqual(seen.filter(s=>!right.includes(s)&&!/^章名\d [\d.]+$/.test(s)),[])
+})
+test('下一章是直排：先滑章名頁，換好才看到內文',async t=>{
+  const p=await chapters(t,{at:0})
+  await p.evaluate(()=>{window.fetch=async path=>{
+    const n=Number(path.split('/').pop())
+    return new Response(JSON.stringify({styles:[],bodyClass:'',inline:n?'.bk{writing-mode:vertical-rl}':'',html:('<p>第'+n+'章，清晨的河岸有鳥兒飛過。</p>').repeat(n?30:2)}))
+  };return reader.start({id:'v',kind:'epub',chapters:[{title:'章名0',chars:9},{title:'章名1',chars:9}]},[],null,look)})
+  await p.waitForTimeout(400)
+  await p.evaluate(()=>{window.cards=new Set();const see=()=>{const c=document.elementsFromPoint(195,320)[0]?.closest('.card')??document.elementsFromPoint(195,40).find(e=>e.closest('.card'))?.closest('.card');if(c)cards.add(c.textContent.slice(0,3)+document.body.dataset.flow);requestAnimationFrame(see)};see();tapAt(360)})
+  await p.waitForTimeout(900)
+  assert.deepEqual(await p.evaluate(()=>[...cards]),['第0章page','章名1page','第1章vrl'])
+  assert.equal(await p.locator('.card').count(),1)
+  await p.evaluate(()=>tapAt(360))  // 直排往回
+  await p.waitForTimeout(700)
+  assert.equal(await chapter(p),0)
+  assert.equal(await p.locator('body').getAttribute('data-flow'),'page')
+})
+test('樣式檔載不到，章照樣開得起來',async t=>{
+  const p=await chapters(t,{at:2})
+  await p.route(base+'/api/css/own*',r=>r.abort())
+  await p.evaluate(()=>{reader.apply({...look,fontSize:18});window.error='';return reader.jump(3,null).catch(e=>{window.error=String(e)})})
+  assert.equal(await p.evaluate(()=>window.error),'')
+  assert.equal(await chapter(p),3)
+})
+// 鄰章的圖知道寬高、來得慢：滑進來那一頁要連圖都在。章首、章尾各有一張，中間也有
+for(const [name,x,to,early] of [['往後',360,1,false],['往回',30,0,false],['還沒備好就翻',360,1,true]])test('滑進來的頁不缺圖：'+name,async t=>{
+  const p=await page(t,read('reader.js'),true)
+  await p.route(base+'/api/img/**',async r=>{
+    await new Promise(done=>setTimeout(done,250))
+    await r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="teal"/></svg>'})
+  })
+  await p.evaluate(async at=>{
+    const text=n=>Array.from({length:30},(_,i)=>`<p>章${n}第${i}段，清晨的河岸有鳥兒飛過。</p>`).join('')
+    const img=(n,i)=>`<p><img loading="lazy" src="/api/img/${n}-${i}.png"></p>`
+    window.fetch=async path=>{
+      const n=Number(path.split('/').pop()),sizes={}
+      for(let i=0;i<3;i++)sizes[`/api/img/${n}-${i}.png`]=[300,200]
+      return new Response(JSON.stringify({styles:[],bodyClass:'',inline:'',sizes,html:img(n,0)+text(n)+img(n,1)+text(n)+img(n,2)}))
+    }
+    window.webkit={messageHandlers:{reader:{postMessage(){}}}}
+    window.tapAt=x=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:x,clientY:250,bubbles:true}))
+    const from=performance.now()
+    await reader.start({id:'pic',kind:'epub',chapters:[0,1].map(i=>({title:'章名'+i,chars:900}))},[],{ch:at,frac:at?0:1},
+      {theme:'day',fontSize:17,lineHeight:1.85,topInset:20,bottomInset:30,typography:{layout:'pages'}})
+    window.took=performance.now()-from
+  },x>200?0:1)
+  assert.ok(await p.evaluate(()=>took)<240,'第一次打開不等圖')
+  if(!early)await p.waitForTimeout(1200)
+  // 內文卡或備好的卡一露出來，畫面上的圖就要有內容。章名頁不算
+  await p.evaluate(()=>{
+    window.blank=0;window.frames=0
+    const look=()=>{
+      const cards=[document.querySelector('.card.under.next'),window.moved&&document.querySelector('main')].filter(Boolean)
+      for(const card of cards)for(const img of card.querySelectorAll('img')){
+        const r=img.getBoundingClientRect()
+        if(r.bottom<=0||r.top>=innerHeight||r.width<1)continue
+        frames++
+        if(!img.naturalWidth)blank++
+      }
+      if(reader.currentPos()?.ch===window.to)window.moved=true
+      requestAnimationFrame(look)
+    }
+    look()
+  })
+  await p.evaluate(([x,to])=>{window.to=to;tapAt(x)},[x,to])
+  await p.waitForTimeout(1500)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),to)
+  assert.ok(await p.evaluate(()=>frames)>3,'沒看到圖')
+  assert.equal(await p.evaluate(()=>blank),0)
+  await p.waitForFunction(()=>[...document.images].every(i=>i.naturalWidth&&!i.hasAttribute('data-held')),null,{timeout:5000})
 })
