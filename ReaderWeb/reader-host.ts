@@ -3,6 +3,7 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
+import {rangeOf} from './upstream/src/reader/textindex'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
@@ -17,6 +18,7 @@ function finished(){
   // 剛翻到新的一頁：先記下讀到哪，等一下圖到了要重排時才不會回到前一頁
   if(!loading&&measurable()&&!(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)){touched=true;currentPos()}
   if(laterStyle){const style=laterStyle;laterStyle=null;apply(style)}
+  if(owed&&!loading){owed=false;layout.pagesUI.clear()}
   if(pending&&!loading){pending=false;restore()}
 }
 const marksUI=annotations(()=>book,post)
@@ -143,6 +145,43 @@ note.addEventListener('click',event=>{
   say()
   if(button.dataset.act==='again')again?.()
 })
+// 剛補到的圖重新載入。上下捲動時盯著眼前第一行字：它在內文裡的高度變了多少，就捲多少，字留在原位
+let owed=false,line:Range|null=null,lineY=0
+const late=new WeakSet<EventTarget>()
+const lineAt=()=>line!.getBoundingClientRect().top-host.getBoundingClientRect().top+host.scrollTop
+function watch(){
+  line=null
+  if(loading||!touched||book.flow!=='y'||!book.ix||!root.querySelector('img.broken'))return
+  const off=Math.min(book.topPos().off,book.ix.T.length-1)
+  line=rangeOf(book.ix,off,off+1)
+  if(line)lineY=lineAt()
+}
+function keepLine(){
+  const grown=line?.startContainer.isConnected?lineAt()-lineY:0
+  if(Math.abs(grown)<1)return
+  lineY+=grown
+  host.scrollTop+=grown
+  hush()
+}
+function reload(img:HTMLImageElement){
+  const src=img.src
+  img.onload=()=>{
+    img.onload=null
+    img.classList.remove('broken')
+    keepLine()
+  }
+  // WebKit 記得這個元素上次失敗的網址，設同一個字串會直接報失敗、不來要檔。先拿掉才會忘記
+  img.removeAttribute('src')
+  img.src=src
+}
+function refill(){
+  watch()
+  for(const img of root.querySelectorAll('img')){
+    if(!img.src.startsWith('tandem:'))continue
+    if(img.classList.contains('broken'))reload(img)
+    else if(!img.complete)late.add(img)  // 檔案到之前就送出的請求，等一下可能才報失敗
+  }
+}
 async function openAt(n:number,pos:any){
   layout.pagesUI.rest()
   loading=true
@@ -181,6 +220,7 @@ async function openAt(n:number,pos:any){
   place(pos)
   loading=false
   loadHeld()
+  if(owed){owed=false;refill()}
   again()
   voice.opened()
   requestAnimationFrame(layout.pagesUI.prepare)
@@ -266,22 +306,11 @@ function apply(style:any){
     if(pos||anchor||!await layout.pagesUI.go(n))await jump(n,pos,anchor,user)
   },
   apply,currentPos,absent,fetching,
-  // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
-    if(book&&!loading&&!layout.pagesUI.busy())layout.pagesUI.clear()  // 備好的隔壁章可能也缺那張圖，重備
-    for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){
-      if(!img.src.startsWith('tandem:'))continue
-      img.addEventListener('load',()=>{
-        const before=img.getBoundingClientRect().height
-        img.classList.remove('broken')
-        const after=img.getBoundingClientRect()
-        if(touched&&book.flow==='y'&&after.top<host.getBoundingClientRect().top){
-          host.scrollTop+=after.height-before
-          hush()
-        }
-      },{once:true})
-      img.src=img.src
-    }
+    // 正在翻頁或換章時不能動備好的頁，先記著，停下來再補
+    if(!book||loading||layout.pagesUI.busy())owed=true
+    else layout.pagesUI.clear()  // 備好的隔壁章可能也缺那張圖，重備
+    refill()
   },
   sample(f:number){book.frac=f;return currentPos()}
 }
@@ -292,6 +321,7 @@ host.addEventListener('scroll',()=>{
   if(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)return
   quiet=[NaN,NaN]
   touched=true
+  watch()
   voice.scrolled()
   const f=book.frac
   post({all:overall(f),scroll:f<=0?'top':f>=.999?'bottom':f>previous?'down':'up'})
@@ -340,4 +370,8 @@ host.addEventListener('click',event=>{
   // 先後由協調者裁決：畫線 → 連結與圖片 → 翻頁的左右兩側 → 有聲音的句子 → 空白處
   else if(!layout.tap(event)&&!voice.tap(event))post({blank:true})
 })
-host.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement)e.target.classList.add('broken')},true)
+host.addEventListener('error',e=>{
+  if(!(e.target instanceof HTMLImageElement))return
+  e.target.classList.add('broken')
+  if(late.delete(e.target))reload(e.target)
+},true)
