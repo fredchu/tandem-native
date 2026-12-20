@@ -28,8 +28,11 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
                 let words = text.split(separator: " ", maxSplits: 2).map(String.init)
                 let path = words.count > 1 ? words[1] : ""
                 if words.first == "PUT", !self.down { self.written += 1 }
-                if !self.down, self.code == nil { self.share(words.first ?? "", path, text) }
-                let gone = self.down || path.hasPrefix("/api/audio/") || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
+                let late = words.first == "PUT" && path.hasPrefix("/api/share/") ? self.shareLate : 0
+                if !self.down, self.code == nil {
+                    if late > 0 { self.queue.asyncAfter(deadline: .now() + late) { self.share("PUT", path, text) } } else { self.share(words.first ?? "", path, text) }
+                }
+                let gone = self.down || late > 0 || path.hasPrefix("/api/audio/") || path.hasPrefix("/api/doc/\(Self.book)/") && !path.hasSuffix("/0")
                 let body = self.reply(path)
                 let head = "HTTP/1.1 \(self.code.map { "\($0) Refused" } ?? (gone ? "503 Service Unavailable" : "200 OK"))\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 self.queue.asyncAfter(deadline: .now() + (path.hasPrefix("/api/library") ? self.wait : 0)) {
@@ -57,6 +60,9 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var shareCount = 0
     private var shareLog: [String] = []
     private var stopped = false
+    private var shareLate = 0.0
+    func lateShare(_ s: Double) { queue.sync { shareLate = s } } // 建立與修改先回 503，過幾秒才真的做
+    var openShares: Int { queue.sync { shares.count } }
     var shareWrites: [String] { queue.sync { shareLog } } // 收到哪些公開、修改、停止
     func shared(_ title: String, marks: Bool = true, notes: Bool = true) { queue.sync { open("s\(shareCount)", title, marks, notes) } }
     private func open(_ item: String, _ title: String?, _ marks: Bool, _ notes: Bool) {
@@ -69,7 +75,8 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         let last = path.split(separator: "/").last.map(String.init) ?? ""
         if method == "PUT", path.hasPrefix("/api/share/") {
             let body = text.components(separatedBy: "\r\n\r\n").dropFirst().joined()
-            guard let b = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Bool] else { return }
+            guard let all = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return } // 像舊版伺服器，不理會 code
+            let b = all.compactMapValues { $0 as? Bool }
             shareLog.append("\(b["marks"]! ? "線" : "")\(b["notes"]! ? "註" : "")")
             if !shares.contains(where: { $0["item"] as? String == last }) { open(last, items().first { $0["id"] as? String == last }?["title"] as? String, true, true) }
             let i = shares.firstIndex { $0["item"] as? String == last }!

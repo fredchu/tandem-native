@@ -74,22 +74,38 @@ nonisolated final class ShareUITests: XCTestCase {
         XCTAssertEqual(server.shareWrites, ["線", "線註", "停"])
     }
 
-    // 閱讀頁的兩種擺法
-    @MainActor func testReaderEntries() throws {
+    // 閱讀頁上方那一顆。剛畫的線伺服器還沒收下，建立前後都要講
+    @MainActor func testReaderEntryTellsUnsentMarks() throws {
         let server = try FakeLibrary(); defer { server.stop() }
         server.sharable = true
-        for (name, options) in [("A", []), ("B", ["-shareInMore"])] {
-            let app = launch(server, ["-writes"] + options)
-            row(app).tap()
-            XCTAssertTrue(app.webViews.firstMatch.staticTexts.firstMatch.waitForExistence(timeout: 15))
-            shot("5reader\(name)")
-            if name == "B" { app.buttons["更多"].tap(); shot("5reader\(name)menu") }
-            app.buttons["分享"].tap()
-            XCTAssertTrue(app.buttons["建立分享網址"].waitForExistence(timeout: 5))
-            shot("5reader\(name)sheet")
-            app.terminate()
-        }
+        let app = launch(server)
+        row(app).tap()
+        let text = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS '內文'")).element(boundBy: 4)
+        XCTAssertTrue(text.waitForExistence(timeout: 15))
+        sleep(1)
+        shot("5reader")
+        app.buttons["分享"].tap()
+        XCTAssertTrue(app.buttons["建立分享網址"].waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "沒送出").exists)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["建立分享網址"].waitForNonExistence(timeout: 5))
+        text.press(forDuration: 1.2)
+        let draw = app.descendants(matching: .any).matching(NSPredicate(format: "label == '畫線'")).firstMatch
+        XCTAssertTrue(draw.waitForExistence(timeout: 5))
+        draw.tap()
+        sleep(1)
+        app.buttons["分享"].tap()
+        XCTAssertTrue(words(app, "還有 1 條畫線或備註").waitForExistence(timeout: 5))
+        shot("13unsent")
+        flip(app, "帶畫線")
+        XCTAssertTrue(words(app, "沒送出").waitForNonExistence(timeout: 3), "不帶畫線就不用講")
+        flip(app, "帶畫線")
         XCTAssertEqual(server.shareWrites, [])
+        app.buttons["建立分享網址"].tap()
+        XCTAssertTrue(app.staticTexts["share.url"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertTrue(words(app, "還有 1 條畫線或備註").waitForExistence(timeout: 3))
+        shot("14unsentshared")
     }
 
     @MainActor func testSettingsList() throws {
@@ -141,6 +157,41 @@ nonisolated final class ShareUITests: XCTestCase {
         XCTAssertFalse(calm.buttons["建立分享網址"].isEnabled)
         shot("10readonly")
         XCTAssertEqual(server.shareWrites, [])
+    }
+
+    // 沒有回音就說不知道；晚到的建立要顯示出來，停止之後才到的修改要關掉
+    @MainActor func testLateAnswers() throws {
+        let server = try FakeLibrary(); defer { server.stop() }
+        server.sharable = true
+        let app = launch(server)
+        openFromList(app)
+        app.buttons["分享"].tap()
+        XCTAssertTrue(app.buttons["建立分享網址"].waitForExistence(timeout: 5))
+        server.lateShare(8)
+        app.buttons["建立分享網址"].tap()
+        XCTAssertTrue(words(app, "不知道有沒有成功").waitForExistence(timeout: 5))
+        shot("15unsure")
+        app.buttons["重新確認"].tap()
+        XCTAssertTrue(words(app, "可能等一下才公開").waitForExistence(timeout: 4))
+        shot("16creating")
+        XCTAssertTrue(app.staticTexts["share.url"].waitForExistence(timeout: 20), "晚到的建立要自己顯示出來")
+        XCTAssertTrue(words(app, "可能等一下才公開").waitForNonExistence(timeout: 3))
+
+        server.lateShare(14)
+        flip(app, "帶備註")
+        XCTAssertTrue(words(app, "不知道有沒有成功").waitForExistence(timeout: 5))
+        app.buttons["重新確認"].tap()
+        XCTAssertTrue(words(app, "下面的設定等一下可能會變").waitForExistence(timeout: 4))
+        app.swipeUp()
+        app.buttons["停止分享"].firstMatch.tap()
+        app.alerts.buttons["停止分享"].tap()
+        XCTAssertTrue(words(app, "可能又開出新網址").waitForExistence(timeout: 5))
+        XCTAssertEqual(server.openShares, 0, "這時還沒晚到")
+        shot("17reopening")
+        XCTAssertTrue(words(app, "這台已經把它關掉").waitForExistence(timeout: 40))
+        XCTAssertEqual(server.openShares, 0)
+        XCTAssertEqual(server.shareWrites, ["線註", "停", "線", "停"])
+        shot("18tookback")
     }
 
     // 橫放、最大字級：都要看得到、按得到

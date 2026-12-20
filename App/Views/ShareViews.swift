@@ -35,12 +35,27 @@ extension ShareTrouble {
         switch self {
         case .offline: "現在連不上伺服器，剛才那一下沒有送出去。連上網路後請再按一次。"
         case .refused: SyncStatus.refused + "。"
-        case .server: "伺服器沒有完成，分享沒有改變。等一下再試。"
+        case .server: "伺服器說沒有完成。等一下再試。"
         case .readOnly: Self.locked
-        case .missing: "伺服器上找不到這一篇，不能分享。"
+        case .missing: shared ? "伺服器上找不到這一篇，設定改不了。網址還開著，可以停止。" : "伺服器上找不到這一篇，不能分享。"
         case .disabled: "伺服器現在沒有開放分享。"
-        case .changed: shared ? "別的裝置改過這個分享，下面是現在的狀態。" : "別的裝置已經停止分享這一篇，舊網址不能用了。"
-        case .unsure: "送出去了，但網路斷掉，不知道有沒有成功。請重新確認。"
+        case .changed: shared ? "這一篇已經有分享，或剛被別的裝置改過。下面是現在的狀態。" : "別的裝置已經停止分享這一篇，舊網址不能用了。"
+        case .another: "這一篇有兩個分享網址，都還開著。下面是比較新的那個，兩個都列在設定的「分享中的文章」。"
+        case .leftOpen: ShareNotice.leftOpen.words
+        case .tookBack: ShareNotice.tookBack.words
+        case .unsure: "送出去了，但沒有等到回音，不知道有沒有成功。請重新確認。"
+        }
+    }
+}
+
+extension ShareNotice {
+    var words: String {
+        switch self {
+        case .leftOpen: "有一個沒有人要開的新網址，現在可能還公開著。這台會一直試著關掉它，請先不要傳出去。"
+        case .tookBack: "停止分享之後，伺服器又開了一個新網址，這台已經把它關掉。如果那是你在別的裝置剛開的，請再分享一次。"
+        case .creating: "剛才按的建立還沒有回音，可能等一下才公開。這台會繼續確認。"
+        case .changing: "剛才的修改還沒有回音，下面的設定等一下可能會變。這台會繼續確認。"
+        case .reopening: "之前有一個動作還沒有回音，可能又開出新網址。這台會繼續確認，發現了就關掉。"
         }
     }
 }
@@ -70,6 +85,9 @@ struct ShareSheet: View {
             Form {
                 Group {
                     if let trouble { problem(trouble) }
+                    else if let notice = store.shareNotice(itemID) {
+                        Section { Label(notice.words, systemImage: "exclamationmark.triangle").accessibilityIdentifier("share.notice") }
+                    }
                     if let share { shared(share) }
                     else if checking { HStack(spacing: 12) { ProgressView(); Text("正在確認有沒有分享過") } }
                     else if checked { draft }
@@ -88,6 +106,7 @@ struct ShareSheet: View {
         .presentationBackground(palette.card)
         .preferredColorScheme(palette.id.isDark ? .dark : .light)
         .task { await check() }
+        .onDisappear { store.sawShareNotice(itemID) }
     }
 
     private func problem(_ trouble: ShareTrouble) -> some View {
@@ -144,10 +163,11 @@ struct ShareSheet: View {
         }
         .disabled(locked)
         Section {
-            Button("停止分享", role: .destructive) { asksStop = true }.disabled(locked).foregroundStyle(locked ? palette.ink3 : .red)
+            Button(store.sharing.stopping.contains(share.code) ? "正在停止…" : "停止分享", role: .destructive) { asksStop = true }.disabled(locked).foregroundStyle(locked ? palette.ink3 : .red)
                 .alert("停止分享？", isPresented: $asksStop) {
                     Button("取消", role: .cancel) {}
-                    Button("停止分享", role: .destructive) { act { () async throws(ShareTrouble) in try await store.stopShare(share) } }
+                    // 確認框開著時可能剛好在忙，停止要排隊，不可以略過
+                    Button("停止分享", role: .destructive) { act(waits: true) { () async throws(ShareTrouble) in try await store.stopShare(share) } }
                 } message: { Text(StopWords.text) }
         }
     }
@@ -164,8 +184,8 @@ struct ShareSheet: View {
         act { () async throws(ShareTrouble) in try await store.changeShare(itemID, share, marks: marks, notes: notes) }
     }
     // 關掉這一頁也會做完，所以不跟著畫面取消
-    private func act(_ work: @escaping () async throws(ShareTrouble) -> Void) {
-        guard !store.sharing.busy else { return }
+    private func act(waits: Bool = false, _ work: @escaping () async throws(ShareTrouble) -> Void) {
+        guard waits || !store.sharing.busy else { return }
         trouble = nil
         Task {
             do throws(ShareTrouble) { try await work() } catch {
@@ -202,11 +222,17 @@ struct SharesList: View {
                 Text(trouble.map { checked || $0 == .unsure ? $0.words(shared: true) : $0.unknown(shared: true) } ?? ShareTrouble.locked)
                     .font(.footnote).listRowBackground(palette.tape2).accessibilityIdentifier("shares.problem")
             }
+            if let notice = store.sharesNotice {
+                Text(notice.words).font(.footnote).listRowBackground(palette.tape2).accessibilityIdentifier("shares.notice")
+            }
+            if store.sharing.unreadable > 0 {
+                Text("有 \(store.sharing.unreadable) 筆分享看不懂，可能還公開著。請到網頁版確認。").font(.footnote).listRowBackground(palette.tape2)
+            }
             ForEach(shares) { share in
                 HStack(spacing: 4) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(share.title ?? "文章已不在書庫").lineLimit(2)
-                        Text(share.brings).font(.footnote).foregroundStyle(palette.tapeDim)
+                        Text(store.sharing.stopping.contains(share.code) ? "正在停止…" : share.brings).font(.footnote).foregroundStyle(palette.tapeDim)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
@@ -220,10 +246,11 @@ struct SharesList: View {
         }
         .foregroundStyle(palette.tapeInk)
         .tapeBackground()
-        .overlay { if shares.isEmpty, checked { ContentUnavailableView("沒有分享中的文章", systemImage: "square.and.arrow.up", description: Text("在清單長按一篇，或打開它，就能分享。")) } }
+        .overlay { if shares.isEmpty, checked, store.sharing.unreadable == 0, store.sharesNotice == nil { ContentUnavailableView("沒有分享中的文章", systemImage: "square.and.arrow.up", description: Text("在清單長按一篇，或打開它，就能分享。")) } }
         .navigationTitle("分享中的文章")
         .toolbarTitleDisplayMode(.inline)
         .task { await reload() }
+        .onDisappear { store.sawShareNotice() }
         .refreshable { await reload() }
         .alert("停止分享？", isPresented: Binding { stopping != nil } set: { if !$0 { stopping = nil } }, presenting: stopping) { share in
             Button("取消", role: .cancel) {}
