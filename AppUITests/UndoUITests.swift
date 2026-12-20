@@ -137,7 +137,7 @@ nonisolated final class UndoUITests: XCTestCase {
         app.buttons["只看手機裡的"].tap()
         XCTAssertTrue(app.buttons["看全部"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["只看手機裡的"].exists, "標題下要寫")
-        XCTAssertEqual(app.buttons["排序與篩選"].value as? String, "只看手機裡的")
+        XCTAssertTrue(app.buttons["排序與篩選，只看手機裡的"].exists, "旁白要聽得出篩選開著")
         XCTAssertGreaterThanOrEqual(app.buttons["看全部"].firstMatch.frame.height, 44)
         shot("ondevice")
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -146,6 +146,7 @@ nonisolated final class UndoUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.buttons["看全部"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["只看手機裡的"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["排序與篩選"].waitForExistence(timeout: 3), "關掉後名字要變回來")
     }
 
     @MainActor func testEmptyPages() throws {
