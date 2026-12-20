@@ -24,6 +24,7 @@ struct AsksSoundConflict: ViewModifier {
     var always = false
     init(where here: Bool, always: Bool = false) { self.here = here; self.always = always }
     @Environment(Playback.self) private var playback
+    @State private var mine: String? // 問的當下這台聽到哪裡。播放中位置一直變，問句不跟著跳
 
     func body(content: Content) -> some View {
         let asks = here && playback.conflict != nil && (always || playback.isPlaying && playback.reading != playback.itemID)
@@ -31,8 +32,15 @@ struct AsksSoundConflict: ViewModifier {
             Button("跳過去") { playback.resolve(.there) }
             Button("留在這裡", role: .cancel) { playback.resolve(.here) }
         } message: { c in
-            Text(c.words(chapters: playback.chapters.count) + "要跳過去嗎？")
+            Text([mine.map { "這台：" + $0 }, "另一台：" + c.words(chapters: playback.chapters.count), "要跳過去嗎？"].compactMap(\.self).joined(separator: "\n"))
         }
+        .onChange(of: asks, initial: true) { if $1 { mine = place } }
+    }
+
+    private var place: String? {
+        guard playback.duration > 0 else { return nil }
+        let title = playback.chapters.count > 1 ? playback.chapter(at: playback.elapsed)?.title ?? "" : ""
+        return "聽到\(title.isEmpty ? "" : "「\(title)」，")整本的 \(Int((playback.elapsed / playback.duration * 100).rounded()))%。"
     }
 }
 
@@ -122,28 +130,34 @@ struct NowPlaying: View {
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var height
     @State private var showsChapters = false
     @State private var now = Date.now // 睡眠定時還剩幾分，每過一分鐘換一次
 
     var body: some View {
         if let item = store.items.first(where: { $0.id == playback.itemID }) {
-            VStack(spacing: 0) {
+            // 橫放時左邊句子、右邊按鍵。只換排法，不另寫一份畫面，轉向時滑開的位置與正在拖的時間才不會掉
+            let layout = wide ? AnyLayout(SideBySide()) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 VStack(spacing: 0) {
-                    Capsule().fill(palette.tapeDim.opacity(0.6)).frame(width: 36, height: 5).padding(.top, 8).accessibilityHidden(true)
+                    if !wide { handle }
                     header(item).padding(.horizontal, 24).padding(.top, 10)
                 }
+                .dynamicTypeSize(...keyLimit)
                 .contentShape(.rect).gesture(PullDown { dismiss() })
                 Group {
                     if playback.cues.isEmpty { BigReels() } else { Sentences() }
                 }
                 .frame(maxHeight: .infinity)
-                TimeBar().padding(.horizontal, 24)
+                TimeBar().padding(.horizontal, 24).dynamicTypeSize(...keyLimit)
                 VStack(spacing: 0) {
-                    Transport().padding(.top, size.isAccessibilitySize ? 4 : 14)
-                    extras.padding(.horizontal, 24).padding(.vertical, size.isAccessibilitySize ? 6 : 16)
+                    Transport().padding(.top, wide || size.isAccessibilitySize ? 4 : 14)
+                    extras.dynamicTypeSize(...(wide ? .xxxLarge : keyLimit)).padding(.horizontal, wide ? 8 : 24).padding(.vertical, wide ? 4 : size.isAccessibilitySize ? 6 : 16)
                 }
+                .dynamicTypeSize(...keyLimit)
                 .contentShape(.rect).gesture(PullDown { dismiss() })
             }
+            .overlay(alignment: .top) { if wide { handle.allowsHitTesting(false) } }
             .dynamicTypeSize(...DynamicTypeSize.accessibility3) // 播放鍵與時間永遠要留在畫面上
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
@@ -162,6 +176,13 @@ struct NowPlaying: View {
                 }
             }
         }
+    }
+
+    private var wide: Bool { height == .compact }
+    // 橫放很矮，按鍵那一欄的字少放大兩級，最底下那排再少一級，定時的字才放得下；句子照樣放大
+    private var keyLimit: DynamicTypeSize { wide ? .accessibility1 : .accessibility3 }
+    private var handle: some View {
+        Capsule().fill(palette.tapeDim.opacity(0.6)).frame(width: 36, height: 5).padding(.top, 8).accessibilityHidden(true)
     }
 
     private func header(_ item: LibraryItem) -> some View {
@@ -207,7 +228,7 @@ struct NowPlaying: View {
         let sleep = Menu { SleepChoices() } label: {
             HStack(spacing: 4) {
                 Image(systemName: playback.sleep == nil ? "moon" : "moon.fill")
-                if let w = playback.sleepWords(at: max(now, .now)) { Text(w).font(.footnote.weight(.semibold)).lineLimit(1) }
+                if let w = playback.sleepWords(at: max(now, .now)) { Text(w).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(wide ? 0.6 : 1) }
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords(at: max(now, .now)) ?? "關")
         // 系統的按鍵圖示會撐滿整格，所以圖示自己放，透明的系統按鍵蓋在上面接手指
@@ -218,13 +239,28 @@ struct NowPlaying: View {
             Image(systemName: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityLabel("章節")
         return Group {
-            if size.isAccessibilitySize {
+            if size.isAccessibilitySize, !wide {
                 Grid(verticalSpacing: 0) { GridRow { rate; sleep }; GridRow { route; list } }
             } else {
                 HStack { rate; sleep; route; list }
             }
         }
         .font(.title3).foregroundStyle(palette.tapeInk)
+    }
+}
+
+// 依序是標題、句子、時間、按鍵。句子佔左半；右半按鍵靠底，剩下的高度給標題，不夠就少一行
+private struct SideBySide: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+    func placeSubviews(in area: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let half = area.width / 2
+        var y = area.maxY
+        for v in [subviews[3], subviews[2]] {
+            y -= v.sizeThatFits(.init(width: half, height: nil)).height
+            v.place(at: CGPoint(x: area.midX, y: y), proposal: .init(width: half, height: nil))
+        }
+        subviews[0].place(at: CGPoint(x: area.midX, y: area.minY), proposal: .init(width: half, height: max(0, y - area.minY)))
+        subviews[1].place(at: CGPoint(x: area.minX + half / 2, y: area.midY), anchor: .center, proposal: .init(width: half, height: area.height))
     }
 }
 
@@ -419,7 +455,7 @@ private struct ChapterList: View {
                         Text("\(c.id + 1)").font(.numeral(17)).foregroundStyle(palette.tapeBlue).frame(minWidth: 24, alignment: .trailing)
                         Text(c.title).foregroundStyle(.white)
                         Spacer(minLength: 0)
-                        if c.id == playback.chapter(at: playback.elapsed)?.id { StateMark(kind: .playing).foregroundStyle(palette.tapeInk) }
+                        if c.id == playback.chapter(at: playback.elapsed)?.id { StateMark(kind: state).foregroundStyle(palette.tapeInk) }
                         Text(Playback.clock(c.start)).font(.numeral(15, bold: false)).foregroundStyle(palette.tapeDim)
                     }
                 }
@@ -432,6 +468,14 @@ private struct ChapterList: View {
         }
         .tint(palette.tapeInk)
         .presentationDetents([.medium, .large])
+    }
+    private var state: StateMarkKind {
+        switch playback.phase {
+        case .playing: .playing
+        case .preparing: .preparing
+        case .failed: .error
+        default: .paused
+        }
     }
 }
 
