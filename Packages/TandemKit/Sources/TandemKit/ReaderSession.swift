@@ -78,8 +78,8 @@ public final class ReaderSession {
     // 書目只給摘要。內容檔裡若是同一筆，用它的完整位置。
     let remote = row.entry.progress
     let full = book.detail.progress?.at == remote?.at ? book.detail.progress : nil
-    if row.local == nil { seen = remote?.at ?? 0 }
     position = complete(row.local ?? (remote?.off == nil ? full ?? remote : remote))
+    if row.local == nil, let position, canLocate(position) { seen = remote?.at ?? 0 }
     if let here = store.playback.place(in: item.id) { position = here }  // 正在播：直接開在正在唸的句子
     chapter = min(max(0, position?.ch ?? 0), max(0, chapters.count - 1))
     show(overall: position?.all ?? 0)
@@ -347,6 +347,7 @@ public final class ReaderSession {
   // 第一次在這台手機打開、又只有摘要位置時，拿到完整位置就對準；已經開始讀就不動。
   func refine(_ p: Position) {
     guard !moved, store?.records[id]?.local == nil, store?.playback.owns(id) != true else { return }
+    guard let p = complete(p), canLocate(p) else { return }
     if p == position {
       if isReady { seen = max(seen, p.at) }  // 已經在那裡了
       return
@@ -361,11 +362,16 @@ public final class ReaderSession {
     let (trip, arguments) = (trips, ["pos": json(p)])
     Task { [weak self, webView] in
       let arrived = try? await webView.callAsyncJavaScript(
-        "await reader.jump(pos.ch, pos, null, false); return reader.currentPos()?.ch === pos.ch",
+        "return await reader.jump(pos.ch, pos, null, false) && reader.currentPos()?.ch === pos.ch",
         arguments: arguments, contentWorld: .page)
       guard let self, arrived as? Bool == true, trip == trips else { return }
       seen = max(seen, p.at)
     }
+  }
+
+  // 對應網頁 place 的三種定位方式。只有播放秒數時，內文無法定位。
+  private func canLocate(_ p: Position) -> Bool {
+    p.off != nil || p.cue != nil || p.frac != nil
   }
 
   // 書目只給章與全書百分比時，換算成章內比例。

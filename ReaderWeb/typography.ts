@@ -1,6 +1,6 @@
 import {getS2T,type Book} from './upstream/src/reader/engine'
 
-export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<void>,
+export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<boolean>,
   openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean){
   const data=document.body.dataset
   let pages=false, sequence=0

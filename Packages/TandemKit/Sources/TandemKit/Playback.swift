@@ -64,7 +64,11 @@ public final class PlaybackController {
     let id = store?.currentID(for: id) ?? id
     if itemID != id { take(id, fromHere: seconds != nil) }
     guard itemID == id else { return }
-    if let seconds { go(to: seconds) }
+    if let seconds {
+      // 已在播放器裡的文章也可能剛在閱讀畫面看過新版進度。
+      seen = max(seen, store?.session(of: id)?.seen ?? 0)
+      go(to: seconds)
+    }
     if opened, trouble == nil {
       if let s = core.play() { start(s) }
       apply()
@@ -170,8 +174,8 @@ public final class PlaybackController {
       move(to: duration * (item.progress ?? 0))
     } else if let row = store?.records[id] {
       if fromHere {
-        // 接著會直接跳到指定秒數，只能沿用這篇內文確實看過的進度。
-        seen = store?.readers[id]?.session?.seen ?? 0
+        // 直接跳指定秒數，不沿用上一篇或書目上的時間。
+        seen = 0
       } else {
         move(to: resume(row))
       }

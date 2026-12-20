@@ -155,8 +155,10 @@ async function jump(n:number,pos:any,anchor?:string|null,user=true){
     touched=false
     place(to)
   }
-  else if(!await openAt(n,to))return
+  // 同一章也可能有兩個目的地。被後一次換章取代時，不能只憑章號判定已到達。
+  else if(!await openAt(n,to))return false
   post({position:currentPos(),length,user})
+  return true
 }
 // 目前的字，不帶聲音段落，免得重排時把底色畫到別句
 const here=()=>({...lastGood,cue:null})
