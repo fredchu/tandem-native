@@ -950,6 +950,57 @@ for(const how of ['關掉重開','切換簡轉繁'])for(const [name,width,height
   assert.ok(seen.short>=5&&seen.long>=5,JSON.stringify(seen))
   assert.deepEqual(bad,[],JSON.stringify(seen))
 })
+// 有聲書：沒在播的時候，讀到哪、聲音就記到哪，下次從那一句唸。上緣那一行只有段尾幾個字時，不可以跳過那一句
+for(const layout of ['scroll','pages'])for(const [name,width,height,fontSize] of heads)test(`有聲書記下的那一句就在最上面那一行：${layout==='pages'?'單欄翻頁':'上下捲動'}，${name}`,async t=>{
+  const p=await page(t,read('reader.js'))
+  await p.setViewportSize({width,height})
+  await p.evaluate(async([layout,fontSize])=>{
+    const words=[],html=Array.from({length:120},(_,i)=>{
+      const lines=Array.from({length:i%3+1},(_,j)=>`第${i}段第${j}句，${'河岸的鳥兒飛過水面，'.repeat((i*7+j*3)%5%3)}天亮了。`)
+      words.push(...lines)
+      return (i%4?'':`<h2>第${i}節</h2>`)+`<p>${lines.join('')}</p>`  // 小標題不唸
+    }).join('')
+    const at=n=>new Date(n*2000).toISOString().slice(11,23)
+    const vtt='WEBVTT\n\n'+words.map((w,n)=>`${at(n)} --> ${at(n+1)}\n${w}\n`).join('\n')
+    window.fetch=async path=>new Response(String(path).includes('vtt')?vtt:JSON.stringify({html}))
+    await reader.start({id:'a',kind:'md',title:'有聲',chapters:[],settings:{},audio:{id:'s',vtt:'/a.vtt',cueMap:null,lang:'zh',duration:words.length*2}},[],null,
+      {theme:'day',fontSize,lineHeight:1.85,topInset:60,bottomInset:58,typography:{font:'sans',layout}})
+    // 最上面那一行有哪幾句；沒有就給下面第一句
+    window.heard=()=>{
+      const main=document.querySelector('main'),bk=main.querySelector('.bk'),box=main.getBoundingClientRect(),range=document.createRange()
+      const clip=layout==='pages'?Number(/ (-?[\d.]+)px/.exec(bk.style.clipPath)[1])+bk.getBoundingClientRect().top:0
+      const all=[],rows=[]
+      const walker=document.createTreeWalker(bk,NodeFilter.SHOW_TEXT)
+      for(let n;n=walker.nextNode();){if(!n.data.trim())continue;range.selectNodeContents(n);for(const r of range.getClientRects())if(r.height)rows.push(r)}
+      const y=layout==='pages'?Math.min(...rows.filter(r=>r.top>=clip-1.5).map(r=>r.top))+5:box.top+24
+      const row=rows.find(r=>r.top<=y&&r.bottom>y)
+      if(!row)return null
+      let n=0
+      for(const e of bk.querySelectorAll('p'))for(let from=0;n<words.length&&e.textContent.indexOf(words[n],from)===from&&from<e.textContent.length;n++){
+        range.setStart(e.firstChild,from);range.setEnd(e.firstChild,from+=words[n].length)
+        all.push({n,on:[...range.getClientRects()].some(r=>r.top<=y&&r.bottom>y),top:range.getBoundingClientRect().top})
+      }
+      const on=all.filter(c=>c.on).map(c=>c.n),{cue,sec}=reader.currentPos()
+      return {want:on.length?on:[all.find(c=>c.top>y)?.n],cue,sec,short:row.right<box.left+box.width/2,title:!on.length,count:all.length===words.length}
+    }
+  },[layout,fontSize])
+  const bad=[],seen={短行:0,長行:0,小標題:0}
+  for(let i=0;i<(layout==='pages'?45:70);i++){
+    if(layout==='pages')await p.evaluate(()=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:innerWidth*.9,clientY:200,bubbles:true})))
+    else await p.evaluate(y=>{document.querySelector('main').scrollTop=y},120+i*37)
+    await p.waitForTimeout(layout==='pages'?500:200)
+    const at=await p.evaluate(()=>heard())
+    if(!at)continue
+    assert.ok(at.count,'尺沒有找到每一句')
+    if(at.want[0]===undefined)break
+    const kind=at.title?'小標題':at.short?'短行':'長行'
+    seen[kind]++
+    if(!at.want.includes(at.cue)||at.sec!==at.cue*2)bad.push(`第 ${i} 次（${kind}）上面是第 ${at.want} 句，記成第 ${at.cue} 句`)
+  }
+  t.diagnostic(JSON.stringify(seen))
+  assert.ok(seen.短行>=2&&seen.長行>=2,JSON.stringify(seen))
+  assert.deepEqual(bad,[],JSON.stringify(seen))
+})
 // 預覽的圖自己先抓失敗：看得到的預覽不可以滑動，停下來也要接得上
 test('翻頁途中預覽的圖先失敗，字不滑動、不漏行',async t=>{
   for(const turns of [2,3,5,6]){

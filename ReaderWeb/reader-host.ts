@@ -3,7 +3,7 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
-import {lead,startAt,topOff} from './lead'
+import {lead,startAt,topOff,topSound} from './lead'
 import {ctxAt,rangeOf} from './upstream/src/reader/textindex'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
@@ -40,7 +40,7 @@ function currentPos(){
   const all=overall(frac)
   const p:any={ch,off,ctx,frac,all,at:Date.now()}
   if(item.audio){
-    const i=book.topCue()
+    const i=topSound(book,off)
     if(i>=0){p.cue=i;p.sec=book.cues[i].start}
   }
   return lastGood=p
