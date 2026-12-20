@@ -11,7 +11,12 @@ let quiet=[NaN,NaN], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
-const layout=typography(host,()=>book,jump,openAt,()=>loading)
+const layout=typography(host,()=>book,jump,openAt,()=>loading,finished)
+let laterStyle:any, pending=false
+function finished(){
+  if(laterStyle){const style=laterStyle;laterStyle=null;apply(style)}
+  if(pending&&!loading){pending=false;restore()}
+}
 const marksUI=annotations(()=>book,post)
 function overall(frac:number){
   const {item,ch}=book
@@ -105,6 +110,7 @@ note.addEventListener('click',event=>{
   if(button.dataset.act==='again')again?.()
 })
 async function openAt(n:number,pos:any){
+  layout.pagesUI.clear()
   loading=true
   voice.stop()  // 捲到一半就換章，不可以把新的一章帶走
   const mine=++turn
@@ -138,6 +144,7 @@ async function openAt(n:number,pos:any){
   loading=false
   again()
   voice.opened()
+  requestAnimationFrame(layout.pagesUI.prepare)
   return true
 }
 function moved(){
@@ -162,11 +169,14 @@ async function jump(n:number,pos:any,anchor?:string|null,user=true){
 const here=()=>({...lastGood,cue:null})
 // 版面變了：還沒開始讀就回到原定位置，讀了就回到最後讀到的字
 function restore(){
+  if(layout.pagesUI.busy()){pending=true;return}
+  layout.pagesUI.schedule()
   const p=touched?here():target,led=voice.following()
   applyFlow()
   if(led&&voice.keep())return
   place(p)
   voice.check()
+  requestAnimationFrame(layout.pagesUI.prepare)
 }
 // 排的時候附的字體檔還沒載好，字寬會變，載好再排一次。WebKit 不送 loadingdone，只能等 ready
 function again(){
@@ -174,12 +184,13 @@ function again(){
 }
 let look=''
 function apply(style:any){
+  if(layout.pagesUI.busy()){laterStyle=style;return}
   const html=document.documentElement
   html.dataset.theme=style.theme
   for(const [key,value] of Object.entries({fs:style.fontSize+'px',lh:String(style.lineHeight),top:style.topInset+'px',bottom:style.bottomInset+'px'}))
     html.style.setProperty('--'+key,value)
   const next=style.fontSize+' '+style.lineHeight+' '+layout.apply(style.typography)
-  if(book&&!loading&&next!==look){restore();again()}
+  if(book&&!loading&&next!==look){layout.pagesUI.clear();restore();again()}
   look=next
 }
 ;(window as any).reader={
@@ -249,6 +260,7 @@ new ResizeObserver(()=>{
 host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)},true)
 host.addEventListener('click',event=>{
   event.preventDefault()
+  if(layout.pagesUI.crossing()){layout.tap(event);return}
   if(loading||getSelection()?.isCollapsed===false)return
   if(marksUI.tap(event))return
   const el=event.target as HTMLElement

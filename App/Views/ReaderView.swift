@@ -42,7 +42,15 @@ private struct ReaderPage: View {
     @State private var draft: MarkDraft?
     @State private var image: ZoomedImage?
     @State private var flow = FlowWatch()
-    @State private var turned: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
+    private var pinnedSound: Bool {
+        guard let item, playback.isCurrent(item.id) else { return false }
+        switch playback.phase {
+        case .playing, .paused, .interrupted, .preparing: return true
+        default: return false
+        }
+    }
 
     private var item: LibraryItem? {
         let now = store.currentID(for: id)
@@ -70,10 +78,11 @@ private struct ReaderPage: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .toolbarVisibility(.hidden, for: .tabBar)
-        .toolbarVisibility(showsBars ? .visible : .hidden, for: .navigationBar, .bottomBar)
+        .toolbarVisibility(!turnsSideways && showsBars ? .visible : .hidden, for: .navigationBar, .bottomBar)
         .task(id: attempt) { await start() }
         .task(id: session?.isReady) { if let session, session.isReady { flow.watch(session.webView) } }
-        .onChange(of: turnsSideways, initial: true) { sideways = $1 }
+        .onChange(of: turnsSideways, initial: true) { sideways = $1; bars = true }
+        .onChange(of: flow.turns) { if turnsSideways { setBars(false) } }
         .onAppear { playback.reading = item?.id }
         .onDisappear {
             if let now = playback.reading, store.currentID(for: now) == store.currentID(for: id) { playback.reading = nil }
@@ -106,6 +115,7 @@ private struct ReaderPage: View {
 
     private var card: some View {
         VStack(spacing: 0) {
+            if turnsSideways { fixedTop }
             Stripes(id: id).frame(height: 6)
             ZStack {
                 palette.card
@@ -116,9 +126,10 @@ private struct ReaderPage: View {
                 if session?.isReady != true { ProgressView().tint(palette.ink3) }
             }
             .overlay(alignment: .bottom) { speaking.padding(.bottom, 12) }
+            if turnsSideways { fixedBottom }
         }
         .padding(.horizontal, 8)
-        .ignoresSafeArea(edges: showsBars ? [] : .bottom)
+        .ignoresSafeArea(edges: turnsSideways || showsBars ? [] : .bottom)
     }
 
     // 點了有聲音的句子，或自己捲離正在唸的地方。一次只放一顆
@@ -185,16 +196,13 @@ private struct ReaderPage: View {
                 case let .link(url): openURL(url)
                 }
             }
-            s.onPassage = { passage = $0 }
+            s.onPassage = { passage = $0; if sideways { setBars(!bars) } }
             s.onScroll = { [weak s] way in
                 guard let s else { return }
-                turned?.cancel()
-                guard sideways else { return scrolled(way, s) }
-                // 左右翻頁時，收放列會讓內文重排，擺回它記得的位置。內文停下 0.15 秒後才記，太早收放會退回前一頁
-                turned = Task {
-                    try? await Task.sleep(for: .milliseconds(300))
-                    if !Task.isCancelled { scrolled(way, s) }
-                }
+                if sideways {
+                    ended = way == .bottom
+                    if flow.now == "vrl" { setBars(false) }
+                } else { scrolled(way, s) }
             }
             session = s
         } catch { failure = error }
@@ -229,11 +237,95 @@ private struct ReaderPage: View {
     private func setBars(_ on: Bool) {
         guard on != bars else { return }
         settling = .now + 0.4
-        withAnimation(.easeInOut(duration: 0.25)) { bars = on }
+        if turnsSideways {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { bars = on }
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) { bars = on }
+        }
+    }
+
+    // 左右翻頁的上下兩列永遠佔相同高度，只切換透明度，不改 WebView 的可用範圍。
+    private var fixedTop: some View {
+        ZStack {
+            let chapter = session.flatMap { s in s.chapters.indices.contains(s.chapter) ? s.chapters[s.chapter].title : nil }
+            Text([chapter, item?.title].compactMap { $0 }.first { !$0.isEmpty } ?? "")
+                .font(.footnote).lineLimit(1).foregroundStyle(palette.tapeDim.opacity(0.6))
+                .opacity(showsBars ? 0 : 1).accessibilityHidden(true)
+            if showsBars {
+                HStack {
+                    Button("返回", systemImage: "chevron.left") { dismiss() }
+                    Spacer()
+                    VStack(spacing: 0) {
+                        Text(CatNo.text(item?.no)).font(.numeral(16))
+                        if !note.isEmpty { Text(note).font(.caption2) }
+                    }.lineLimit(1)
+                    Spacer()
+                    Button("目錄", systemImage: "list.bullet") { panel = .contents }
+                    Button("顯示設定", systemImage: "textformat.size") { panel = .display }
+                }
+                .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
+                .transition(.opacity)
+            }
+        }
+        .foregroundStyle(palette.tapeInk).frame(height: 54)
+    }
+
+    private var fixedBottom: some View {
+        let visible = showsBars || pinnedSound
+        return ZStack {
+            if let session {
+                Text(ReaderStatus.words(session)).font(.numeral(14, bold: false)).lineLimit(1)
+                    .foregroundStyle(palette.tapeDim.opacity(0.6))
+                    .opacity(visible ? 0 : 1).accessibilityHidden(true)
+                if visible {
+                    HStack {
+                        if let item, item.audioDuration != nil, pinnedSound || !atEnd || next == nil {
+                            let mine = playback.isCurrent(item.id)
+                            if let space { time(item, mine).matchedTransitionSource(id: Playback.Origin.reader, in: space) }
+                            Spacer()
+                            Group { playbackButtons(item, mine) }.labelStyle(.iconOnly)
+                        } else {
+                            if session.chapters.count > 1 {
+                                Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }
+                                    .labelStyle(.iconOnly).disabled(session.chapter == 0)
+                            }
+                            Spacer()
+                            positionButton(session)
+                            Spacer()
+                            if session.chapters.count > 1 {
+                                Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }
+                                    .labelStyle(.iconOnly).disabled(session.chapter + 1 >= session.chapters.count)
+                            }
+                        }
+                    }
+                    .buttonStyle(.glass).controlSize(.large)
+                    .transition(.opacity)
+                }
+            }
+        }
+        .foregroundStyle(palette.tapeInk).frame(height: 58)
+    }
+
+    @ViewBuilder private func playbackButtons(_ item: LibraryItem, _ mine: Bool) -> some View {
+        Button("倒轉 15 秒", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(!mine)
+        Button(mine && playback.isPlaying ? "暫停" : "播放", systemImage: mine && playback.isPlaying ? "pause.fill" : "play.fill") {
+            mine ? playback.toggle() : playback.play(item)
+        }.accessibilityIdentifier("reader.play")
+        Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.disabled(!mine)
+    }
+
+    @ViewBuilder private func positionButton(_ session: ReaderSession) -> some View {
+        if atEnd, let next, let item = store.items.first(where: { $0.id == next }) {
+            Button { open(next) } label: { Text("下一篇　\(item.title)").font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: 230).padding(.horizontal, 8) }
+                .accessibilityIdentifier("reader.next")
+        } else {
+            Button { panel = .contents } label: { ReaderStatus(session: session) }
+                .accessibilityLabel(ReaderStatus.words(session)).accessibilityIdentifier("reader.status")
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if let session, problem == nil {
+        if !turnsSideways, let session, problem == nil {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("目錄", systemImage: "list.bullet") { panel = .contents }
                 Button("顯示設定", systemImage: "textformat.size") { panel = .display }
@@ -254,11 +346,7 @@ private struct ReaderPage: View {
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItemGroup(placement: .bottomBar) {
-            Button("倒轉 15 秒", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(!mine)
-            Button(mine && playback.isPlaying ? "暫停" : "播放", systemImage: mine && playback.isPlaying ? "pause.fill" : "play.fill") {
-                mine ? playback.toggle() : playback.play(item)
-            }.accessibilityIdentifier("reader.play")
-            Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.disabled(!mine)
+            playbackButtons(item, mine)
         }
     }
 
@@ -284,13 +372,7 @@ private struct ReaderPage: View {
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
-                if atEnd, let next, let item = store.items.first(where: { $0.id == next }) {
-                    Button { open(next) } label: { Text("下一篇　\(item.title)").font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: 230).padding(.horizontal, 8) }
-                        .accessibilityIdentifier("reader.next")
-                } else {
-                    Button { panel = .contents } label: { ReaderStatus(session: session) }
-                        .accessibilityLabel(ReaderStatus.words(session)).accessibilityIdentifier("reader.status")
-                }
+                positionButton(session)
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             if session.chapters.count > 1 {
@@ -326,14 +408,18 @@ private struct ReaderStatus: View {
 // 內文現在怎麼排：y 上下捲，page 翻頁，vrl 直排
 @Observable private final class FlowWatch: NSObject, WKScriptMessageHandler {
     var now: String?
+    var turns = 0
     func watch(_ view: WKWebView) {
         let controller = view.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "flow", contentWorld: .defaultClient)
         controller.add(self, contentWorld: .defaultClient, name: "flow")
-        let js = "(()=>{const tell=()=>webkit.messageHandlers.flow.postMessage(document.body.dataset.flow);new MutationObserver(tell).observe(document.body,{attributeFilter:['data-flow']});tell()})()"
+        let js = "(()=>{const tell=()=>webkit.messageHandlers.flow.postMessage(document.body.dataset.flow);document.querySelector('main').addEventListener('pageTurn',()=>webkit.messageHandlers.flow.postMessage('turned'));new MutationObserver(tell).observe(document.body,{attributeFilter:['data-flow']});tell()})()"
         view.evaluateJavaScript(js, in: nil, in: .defaultClient)
     }
-    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) { now = message.body as? String }
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.body as? String == "turned" { turns += 1 }
+        else { now = message.body as? String }
+    }
 }
 
 // 導覽列收起來時，系統會連邊緣右滑返回一起關掉；這裡讓它留著。
