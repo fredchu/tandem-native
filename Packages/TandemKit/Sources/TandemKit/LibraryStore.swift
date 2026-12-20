@@ -13,6 +13,7 @@ public final class LibraryStore {
   @ObservationIgnored var records: [String: Record] = [:]
   let audioJobs = AudioJobs()
   let annotations = Annotations()
+  public let sharing = Sharing()
   @ObservationIgnored var sendMark: ((MarkWrite) async throws -> Void)?
   @ObservationIgnored var disk: Disk?
   @ObservationIgnored var env: TandemEnvironment?
@@ -143,6 +144,8 @@ public final class LibraryStore {
       retryDownloads()
       await alignMarks()
       startFill()
+      await refreshShares()
+      await followShares()
     } catch {
       isLoaded = true
       if disk == nil { reopenLater() }
@@ -245,6 +248,7 @@ public final class LibraryStore {
     // 空間滿了存不進去也要打得開。手機裡還是舊的，下次打開會再改一次。
     if !migrated.isEmpty { try? db.save(migrated) }
     let rows = upgraded
+    loadShares(db)
     disk = db
     reopenTries = 0
     policy = saved ?? policy
@@ -1102,6 +1106,7 @@ extension LibraryStore {
       if let trouble = await flushSettings() { judge(trouble); return }
       if let trouble = await flushMarks() { judge(trouble); return }
       await alignMarks()
+      await followShares()
     }
   }
   private func waitingToSend() -> [String] {

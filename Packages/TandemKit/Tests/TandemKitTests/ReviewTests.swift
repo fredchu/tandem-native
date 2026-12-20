@@ -63,7 +63,7 @@ actor Server {
   var isHolding: Bool { !waiting.isEmpty }
   func take() -> [String] {
     defer { log = [] }
-    return log
+    return log.filter { $0 != "/api/me" }  // 每次更新書目都會問有沒有開放分享，跟抓內容無關
   }
   func get(_ path: String) async throws -> Data {
     log.append(path)

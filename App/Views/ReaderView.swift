@@ -32,6 +32,7 @@ private struct ReaderPage: View {
     @Environment(Playback.self) private var playback
     @Environment(\.playerSpace) private var space
     @Environment(\.openPlayer) private var openPlayer
+    @Environment(\.openShare) private var openShare
     @State private var ended = false
     @State private var jumped = false // 按過「跳過去」。那章抓不到時衝突還在，但這次不再問，讓內文卡裡的說明露出來
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -239,6 +240,7 @@ private struct ReaderPage: View {
                     .accessibilityValue(settings.bottomBar ? "開" : playing ? "關，正在播放" : "關")
                 tool("全螢幕", "arrow.up.left.and.arrow.down.right", toggleFull)
             }
+            if let item, store.canShare(item) { tool("分享", "square.and.arrow.up") { openShare(item.id) } }
             tool("目錄", "list.bullet") { panel = .contents }
             tool("顯示設定", "textformat.size") { panel = .display }
         }

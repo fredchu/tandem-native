@@ -37,6 +37,7 @@ struct RootView: View {
         .scrollEdgeEffectStyle(.hard, for: .bottom)
         .tint(palette.tapeInk)
         .miniPlayer(playback, in: player)
+        .modifier(PresentsShare())
         .environment(\.playerSpace, player)
         .environment(\.openPlayer) { opened = $0 }
         #if DEBUG
