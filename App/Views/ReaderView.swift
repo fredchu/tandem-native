@@ -81,6 +81,7 @@ private struct ReaderPage: View {
         .task(id: attempt) { await start() }
         .task(id: session?.isReady) { if let session, session.isReady { flow.watch(session.webView) } }
         .onChange(of: turnsSideways, initial: true) { sideways = $1 }
+        .onChange(of: offer) { if let offer, Spoken.isOn() { Spoken.say("可以\(offer)") } }
         .onAppear { playback.reading = item?.id }
         .onDisappear {
             if let now = playback.reading, store.currentID(for: now) == store.currentID(for: id) { playback.reading = nil }
@@ -99,8 +100,15 @@ private struct ReaderPage: View {
             Button("跳過去") { jumped = true; session?.resolve(.there) }
             Button("留在這裡", role: .cancel) { session?.resolve(.here) }
         } message: { c in
-            Text(c.words(chapters: session?.chapters.count ?? 0) + "要跳過去嗎？")
+            Text(here + "\n另一台 " + c.words(chapters: session?.chapters.count ?? 0) + "要跳過去嗎？")
         }
+    }
+
+    // 兩台位置不同時，這台在哪
+    private var here: String {
+        guard let s = session else { return "" }
+        let title = s.chapters.count > 1 && s.chapters.indices.contains(s.chapter) ? s.chapters[s.chapter].title : ""
+        return "這台讀到\(title.isEmpty ? "" : "「\(title)」，")整本的 \(Int((s.overall * 100).rounded()))%。"
     }
 
     // 標題底下的小字，平常不說話
@@ -142,7 +150,7 @@ private struct ReaderPage: View {
                     self.passage = nil
                     if let item { playback.play(item, at: passage) }
                 }
-                .task(id: passage) { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { self.passage = nil } }
+                .task(id: passage) { try? await Spoken.linger(.seconds(5)); if !Task.isCancelled { self.passage = nil } }
                 .accessibilityIdentifier("reader.fromHere")
             } else if session?.isAway == true {
                 Button(typeSize.isAccessibilitySize ? "回去" : "回到正在唸的地方", systemImage: "arrow.uturn.backward") { session?.backToSpeaking() }
@@ -153,6 +161,9 @@ private struct ReaderPage: View {
         .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
         .buttonStyle(.glassProminent).tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
     }
+
+    // 現在浮著哪一顆，給旁白講
+    private var offer: String? { passage != nil ? "從這段開始唸" : session?.isAway == true ? "回到正在唸的地方" : nil }
 
     private func style(_ below: Double) -> ReaderStyle {
         var s = ReaderStyle()
@@ -213,7 +224,7 @@ private struct ReaderPage: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button("返回", systemImage: "chevron.left") { dismiss() }
-                    .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
+                    .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large).enlarges("返回", "chevron.left")
                 VStack(alignment: .leading, spacing: 0) {
                     Text(CatNo.text(item?.no)).font(.numeral(16)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("reader.number")
                     if !note.isEmpty { Text(note).font(.caption2).lineLimit(2).minimumScaleFactor(0.8) }
@@ -249,7 +260,7 @@ private struct ReaderPage: View {
     }
     private func tool(_ name: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect) }
-            .buttonStyle(.plain).accessibilityLabel(name)
+            .buttonStyle(.plain).accessibilityLabel(name).enlarges(name, icon)
     }
     private var inUse: Bool {
         guard let item, playback.isCurrent(item.id) else { return false }
@@ -264,11 +275,11 @@ private struct ReaderPage: View {
     private var leaveFull: some View {
         Button { toggleFull() } label: {
             Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.tapeInk).frame(width: 28, height: 28).background(palette.tape, in: .circle).opacity(0.55)
+                .foregroundStyle(palette.tapeInk).frame(width: 28, height: 28).background(palette.tape, in: .circle).opacity(ReaderLook.leaveOpacity)
                 .frame(width: 44, height: 44, alignment: .topTrailing).contentShape(.rect)
         }
         .buttonStyle(.plain).padding(4).frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityLabel("離開全螢幕")
+        .accessibilityLabel("離開全螢幕").enlarges("離開全螢幕", "arrow.down.right.and.arrow.up.left")
     }
 
     // 底部收起來時只剩這條：進度線加一行小字，不能點
@@ -295,22 +306,24 @@ private struct ReaderPage: View {
     private var bottomBar: some View {
         HStack {
             if let session {
-                if let item, item.audioDuration != nil, inUse || !atEnd || next == nil {
+                if let item, showsSound {
                     let mine = playback.isCurrent(item.id)
                     if let space { time(item, mine).matchedTransitionSource(id: Playback.Origin.reader, in: space) }
-                    Spacer()
+                    Spacer(minLength: 4)
+                    if session.isReady { percent(session) }
+                    Spacer(minLength: 4)
                     Group { playbackButtons(item, mine) }.labelStyle(.iconOnly)
                 } else {
                     if session.chapters.count > 1 {
                         Button("上一章", systemImage: "chevron.left") { session.go(chapter: session.chapter - 1) }
-                            .labelStyle(.iconOnly).disabled(session.chapter == 0)
+                            .labelStyle(.iconOnly).disabled(session.chapter == 0).enlarges("上一章", "chevron.left")
                     }
                     Spacer()
                     positionButton(session)
                     Spacer()
                     if session.chapters.count > 1 {
                         Button("下一章", systemImage: "chevron.right") { session.go(chapter: session.chapter + 1) }
-                            .labelStyle(.iconOnly).disabled(session.chapter + 1 >= session.chapters.count)
+                            .labelStyle(.iconOnly).disabled(session.chapter + 1 >= session.chapters.count).enlarges("下一章", "chevron.right")
                     }
                 }
             }
@@ -318,28 +331,39 @@ private struct ReaderPage: View {
         .buttonStyle(.glass).controlSize(.large)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .foregroundStyle(palette.tapeInk).frame(maxWidth: .infinity).frame(height: Self.bottom)
+        .overlay(alignment: .top) { if let session, session.isReady, showsSound { ProgressLine(value: session.overall) } }
     }
+    private func percent(_ session: ReaderSession) -> some View {
+        let words = "\(Int((session.overall * 100).rounded()))%"
+        return Text(words).font(.numeral(15, bold: false)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.7)
+            .accessibilityLabel("讀到 " + words).accessibilityIdentifier("reader.percent")
+            .accessibilityShowsLargeContentViewer { Text("讀到 " + words) }
+    }
+    private var showsSound: Bool { item.map { $0.audioDuration != nil && (inUse || !atEnd || next == nil) } ?? false }
 
     @ViewBuilder private func playbackButtons(_ item: LibraryItem, _ mine: Bool) -> some View {
-        Button("倒轉 15 秒", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(!mine)
+        Button("倒轉 15 秒", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(!mine).enlarges("倒轉 15 秒", "gobackward.15")
         Button(mine && playback.isPlaying ? "暫停" : "播放", systemImage: mine && playback.isPlaying ? "pause.fill" : "play.fill") {
             mine ? playback.toggle() : playback.play(item)
-        }.accessibilityIdentifier("reader.play")
-        Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.disabled(!mine)
+        }.accessibilityIdentifier("reader.play").enlarges(mine && playback.isPlaying ? "暫停" : "播放", mine && playback.isPlaying ? "pause.fill" : "play.fill")
+        Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.disabled(!mine).enlarges("快轉 30 秒", "goforward.30")
     }
 
     @ViewBuilder private func positionButton(_ session: ReaderSession) -> some View {
         if atEnd, let next, let item = store.items.first(where: { $0.id == next }) {
             Button { open(next) } label: { Text("下一篇　\(item.title)").font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: 230).padding(.horizontal, 8) }
-                .accessibilityIdentifier("reader.next")
+                .accessibilityIdentifier("reader.next").accessibilityShowsLargeContentViewer { Text("下一篇　\(item.title)") }
         } else {
             Button { panel = .contents } label: { ReaderStatus(session: session) }
                 .accessibilityLabel(ReaderStatus.words(session)).accessibilityIdentifier("reader.status")
+                .accessibilityShowsLargeContentViewer { Text(ReaderStatus.words(session)) }
         }
     }
 
     private func time(_ item: LibraryItem, _ mine: Bool) -> some View {
-        Button {
+        let playing = mine && playback.isPlaying, length = Playback.spokenClock(item.audioDuration ?? 0)
+        let trouble = mine ? playback.problem.map { Playback.brief($0, store.status.link) } : nil
+        return Button {
             if !mine { playback.play(item) }
             openPlayer(.reader)
         } label: {
@@ -349,8 +373,20 @@ private struct ReaderPage: View {
                 Text(Playback.clock(mine ? playback.elapsed : item.audioDuration ?? 0)).font(.numeral(16)).foregroundStyle(.white)
             }.padding(.horizontal, 4)
         }
-        .accessibilityLabel("正在聽").accessibilityIdentifier("reader.sound")
+        .accessibilityLabel(Playback.soundWords(current: mine, playing: playing))
+        .accessibilityValue(trouble ?? (mine ? "聽到 \(Playback.spokenClock(playback.elapsed))，全長 \(length)" : "全長 \(length)"))
+        .accessibilityIdentifier("reader.sound")
+        .accessibilityShowsLargeContentViewer { Text(Playback.clock(mine ? playback.elapsed : item.audioDuration ?? 0)) }
     }
+}
+
+enum ReaderLook {
+    static let leaveOpacity = 0.65 // 離開全螢幕的小圖示。再淡，圖示對底的對比在牛皮紙不到 3
+}
+
+private extension View {
+    // 系統字級調到很大時，按住圖示會在畫面中間放大顯示，鍵本身不用變大
+    func enlarges(_ name: String, _ icon: String) -> some View { accessibilityShowsLargeContentViewer { Label(name, systemImage: icon) } }
 }
 
 // 章次、百分比、還要多久，底下一條細進度
@@ -457,7 +493,7 @@ private struct ReaderProblem: View {
     var body: some View {
         Group {
             if typeSize.isAccessibilitySize { large }
-            else { ContentUnavailableView { Label(title, systemImage: icon) } description: { words } actions: { actions } }
+            else { ContentUnavailableView { Label(title, systemImage: icon) } description: { words } actions: { Group { actions }.controlSize(.large) } } // 系統的說明頁會把按鈕設成小的，只有 28 點高，要在裡面設回來
         }
         .task { full = (await Space.free() ?? .max) < Space.gone }
     }

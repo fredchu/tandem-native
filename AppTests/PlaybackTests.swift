@@ -38,6 +38,30 @@ import TandemKit
         #expect(there.words(chapters: 1) == "1 小時前讀到整本的 66%。")
     }
 
+    @Test func soundKeySaysWhatItDoes() {
+        #expect(Playback.soundWords(current: false, playing: false) == "開始聽")
+        #expect(Playback.soundWords(current: true, playing: true) == "正在聽")
+        #expect(Playback.soundWords(current: true, playing: false) == "正在聽，已暫停")
+    }
+
+    // 「回到剛才的位置」：平常時間到就收；旁白開著就留著並講一聲，關掉旁白後才收
+    @Test func wayBackWaitsForVoiceOver() async {
+        for spoken in [false, true] {
+            let p = make()
+            var on = spoken, said: [String] = []
+            p.voiceOver = { on }; p.say = { said.append($0) }; p.offerLasts = .milliseconds(50)
+            p.seek(100)
+            p.beginScrub(); p.moveScrub(600); p.endScrub()
+            #expect(said.count == (spoken ? 1 : 0))
+            #expect(p.returnPoint != nil)
+            try? await Task.sleep(for: .milliseconds(600))
+            #expect((p.returnPoint != nil) == spoken)
+            on = false
+            try? await Task.sleep(for: .milliseconds(600))
+            #expect(p.returnPoint == nil)
+        }
+    }
+
     @Test func draggingOnlyPreviewsThenOffersWayBack() {
         let p = make()
         p.seek(100)

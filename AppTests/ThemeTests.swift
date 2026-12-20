@@ -32,6 +32,21 @@ import Testing
         }
     }
 
+    // 離開全螢幕的小圖示是半透明的，疊在書頁上算出來，圖示對它的底也要到 3
+    @Test func leaveFullIconReadable() {
+        func mix(_ top: UInt32, _ under: UInt32) -> [Double] {
+            [16, 8, 0].map { ReaderLook.leaveOpacity * Double(top >> $0 & 0xFF) + (1 - ReaderLook.leaveOpacity) * Double(under >> $0 & 0xFF) }
+        }
+        func light(_ c: [Double]) -> Double {
+            let l = c.map { $0 / 255 }.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        for id in ThemeID.allCases {
+            let h = Palette(id).hex
+            #expect((light(mix(h.tapeInk, h.card)) + 0.05) / (light(mix(h.tape, h.card)) + 0.05) >= 3, "\(id)")
+        }
+    }
+
     @Test func webColors() {
         let values: [ThemeID: [UInt32]] = [
             .cassette: [0x2a1c15,0x3a2a21,0x8e705d,0xd8c9bd,0xb3a194,0xffffff,0x1a1a1a,0x4d4d4d,0x6e6e6e,0xe6e0db,0x1d5fa8],

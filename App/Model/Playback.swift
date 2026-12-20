@@ -1,6 +1,27 @@
+import Accessibility
 import Foundation
 import Observation
 import TandemKit
+import UIKit
+
+// 有時限的按鈕：旁白開著時不自己收，出現時講一聲
+@MainActor enum Spoken {
+    static func isOn() -> Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("-voiceOver") { return true } // 測試用，假裝旁白開著
+        #endif
+        return UIAccessibility.isVoiceOverRunning
+    }
+    static func say(_ words: String) {
+        var words = AttributedString(words)
+        words.accessibilitySpeechAnnouncementPriority = .high // 剛點完時旁白還在唸別的，不標重要會被蓋掉
+        AccessibilityNotification.Announcement(words).post()
+    }
+    // 等這麼久；旁白還開著就繼續等
+    static func linger(_ time: Duration, while on: @MainActor () -> Bool = isOn) async throws {
+        repeat { try await Task.sleep(for: time) } while on()
+    }
+}
 
 // 聲音畫面看的狀態。真正在播的是資料層的 PlaybackController，這裡只多管畫面自己的事：
 // 拉時間的預覽、回到剛才的位置、看全文要開哪一篇
@@ -26,6 +47,9 @@ final class Playback {
     private(set) var returnPoint: Double?
     private var from = 0.0
     @ObservationIgnored private var forgetting: Task<Void, Never>?
+    @ObservationIgnored var voiceOver: @MainActor () -> Bool = Spoken.isOn
+    @ObservationIgnored var say: @MainActor (String) -> Void = Spoken.say
+    @ObservationIgnored var offerLasts = Duration.seconds(6)
 
     #if DEBUG
     var staged: Phase? // 測試外觀用，按播放就清掉
@@ -102,10 +126,11 @@ final class Playback {
         engine.seek(t)
         scrub = nil
         returnPoint = abs(t - from) > 1 ? from : nil
+        if let p = returnPoint, voiceOver() { say("可以回到剛才的位置，\(Self.spokenClock(p))") }
         // 只放六秒。畫面收起來也照算，之後再打開才不會又冒出來
         forgetting?.cancel()
-        forgetting = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+        forgetting = Task { [weak self, voiceOver, offerLasts] in
+            try? await Spoken.linger(offerLasts, while: voiceOver)
             if !Task.isCancelled { self?.returnPoint = nil }
         }
     }
@@ -153,5 +178,7 @@ final class Playback {
     static func spokenClock(_ s: Double) -> String {
         Duration.seconds(Int(s)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide).locale(Locale(identifier: "zh_TW")))
     }
+    // 閱讀頁底下那顆聲音鍵：沒在播時按下去才會開始，不可以說「正在聽」
+    static func soundWords(current: Bool, playing: Bool) -> String { current ? playing ? "正在聽" : "正在聽，已暫停" : "開始聽" }
     static func rateWords(_ r: Double) -> String { r.formatted(.number.precision(.fractionLength(0 ... 2))) + "×" }
 }
