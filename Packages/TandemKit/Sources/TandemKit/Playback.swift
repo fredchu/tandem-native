@@ -62,7 +62,7 @@ public final class PlaybackController {
   /// 從指定秒數播，例如「從這段開始唸」。
   public func play(_ id: String, at seconds: Double?) {
     let id = store?.currentID(for: id) ?? id
-    if itemID != id { take(id) }
+    if itemID != id { take(id, fromHere: seconds != nil) }
     guard itemID == id else { return }
     if let seconds { go(to: seconds) }
     if opened, trouble == nil {
@@ -159,7 +159,7 @@ public final class PlaybackController {
     watchdog = nil
   }
   // 換成這一項，先把畫面看得到的填上，還不開檔。
-  private func take(_ id: String) {
+  private func take(_ id: String, fromHere: Bool = false) {
     let item = preview?.items.first { $0.id == id } ?? store?.records[id]?.item
     guard let item else { return }
     leave()
@@ -169,7 +169,12 @@ public final class PlaybackController {
       (lines, chapters) = preview.load(item)
       move(to: duration * (item.progress ?? 0))
     } else if let row = store?.records[id] {
-      move(to: resume(row))
+      if fromHere {
+        // 接著會直接跳到指定秒數，只能沿用這篇內文確實看過的進度。
+        seen = store?.readers[id]?.session?.seen ?? 0
+      } else {
+        move(to: resume(row))
+      }
       refresh(row)
     }
     remember()

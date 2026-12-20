@@ -355,13 +355,14 @@ public final class ReaderSession {
       Task { if await bring(p.ch) == nil, !closed, !lacks(p.ch) { refine(p) } }
       return
     }
-    position = p
-    guard isReady else { late = p; return }
+    // 已開好時由網頁回報實際位置，先填目的地會讓重複查詢誤以為已經到達。
+    guard isReady else { position = p; late = p; return }
     // 到了才算看過。路上使用者自己要去別處，就不算。
     let (trip, arguments) = (trips, ["pos": json(p)])
     Task { [weak self, webView] in
       let arrived = try? await webView.callAsyncJavaScript(
-        "await reader.jump(pos.ch, pos, null, false); return true", arguments: arguments, contentWorld: .page)
+        "await reader.jump(pos.ch, pos, null, false); return reader.currentPos()?.ch === pos.ch",
+        arguments: arguments, contentWorld: .page)
       guard let self, arrived as? Bool == true, trip == trips else { return }
       seen = max(seen, p.at)
     }
