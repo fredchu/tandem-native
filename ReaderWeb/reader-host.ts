@@ -3,6 +3,7 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
+import {lead,startAt} from './lead'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
 let target:any=null, touched=false  // 使用者捲動前，版面一變就回到 target
@@ -15,7 +16,8 @@ const layout=typography(host,()=>book,jump,openAt,()=>loading,finished,settled,v
 let laterStyle:any, pending=false
 function finished(){
   // 剛翻到新的一頁：先記下讀到哪，等一下圖到了要重排時才不會回到前一頁
-  if(!loading&&measurable()&&!(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)){touched=true;currentPos()}
+  if(!loading&&measurable()&&!(Math.abs(host.scrollTop-quiet[0])<1&&Math.abs(host.scrollLeft-quiet[1])<1)){touched=true;currentPos();mark()}
+  if(grown){grown=false;if(!loading)regrow()}
   if(laterStyle){const style=laterStyle;laterStyle=null;apply(style)}
   if(pending&&!loading){pending=false;restore()}
 }
@@ -55,6 +57,21 @@ function hush(){
   size=[host.clientWidth,host.clientHeight]
   inner=[root.offsetWidth,root.offsetHeight]
   previous=book.frac
+  mark()
+}
+// 單欄翻頁：記下這一頁從哪一行（或哪張圖）開始。圖晚到、內文變高時照著它重排，第一行才不會換掉
+let first:{k:number,img:number,scroll:number}|null=null,grown=false
+function mark(){
+  first=book.flow==='page'&&book.ix?.T.length?{...lead(root,book.ix),scroll:host.scrollTop}:null
+}
+function regrow(){
+  if(layout.pagesUI.busy()){grown=true;return}
+  if(!first||!touched||Math.abs(first.scroll-host.scrollTop)>1||voice.following())return restore()
+  layout.pagesUI.schedule()
+  startAt(book,first)
+  pin()
+  hush()
+  requestAnimationFrame(layout.pagesUI.prepare)
 }
 function place(pos:any){
   const el=pos?.anchor&&root.querySelector(`[id="${CSS.escape(pos.anchor)}"]`)
@@ -67,6 +84,7 @@ function place(pos:any){
   else if(pos?.off!=null)book.scrollToOff(pos.off)
   else if(range)book.scrollToRange(range,'center',false)
   else if(pos?.frac!=null)book.frac=pos.frac
+  else book.clip()  // 停在章首不動，但圖到了下緣要重算
   pin()
   hush()
 }
@@ -188,6 +206,7 @@ async function openAt(n:number,pos:any){
 }
 function moved(){
   const position=currentPos()
+  mark()
   if(position)post({position,user:true})
 }
 // user＝這次移動算閱讀進度
@@ -322,7 +341,7 @@ new ResizeObserver(()=>{
   const [w,h]=[root.offsetWidth,root.offsetHeight]
   if(loading||!measurable()||book.flow==='y'||(w===inner[0]&&h===inner[1]))return
   inner=[w,h]
-  restore()
+  regrow()
 }).observe(root)
 host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)},true)
 host.addEventListener('click',event=>{

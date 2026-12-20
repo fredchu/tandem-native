@@ -17,7 +17,8 @@ body { margin:0; background:var(--card); font-family:var(--sans) }
 .card.under.over { z-index:1; pointer-events:none }
 #note { z-index:2 }
 .deckapp[data-flow='page'] { overflow:hidden; isolation:isolate }
-.deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform }
+/* 翻頁的位置全由程式算。圖長高時瀏覽器自己補捲，會跟程式算的打架 */
+.deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform; overflow-anchor:none }
 /* 橫放大字：超過半頁高的行會被引擎當成大圖，章標題也會被截斷。 */
 @media (max-height: 340px) {
   .deckapp[data-flow='page'] .bk h1 { font-size:min(2em,20vh) }
