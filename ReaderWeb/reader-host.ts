@@ -246,7 +246,17 @@ async function openAt(n:number,pos:any){
   requestAnimationFrame(layout.pagesUI.prepare)
   return true
 }
+// 內文剛變高、還沒輪到重排：先排回原位再記，不然會把擠上來的那一行記成讀到的位置
+function catchUp(){
+  const [w,h]=[root.offsetWidth,root.offsetHeight]
+  if(loading||!measurable()||book.flow!=='page'||(w===inner[0]&&h===inner[1]))return
+  inner=[w,h]
+  regrow()
+}
+// 翻頁也要從眼前這一頁算起，不可以從還沒排好的位置算。要搶在翻頁的程式之前
+for(const type of ['click','touchmove','touchend'])document.addEventListener(type,catchUp,{capture:true,passive:true})
 function moved(){
+  catchUp()
   const position=currentPos()
   mark()
   if(position)post({position,user:true})
