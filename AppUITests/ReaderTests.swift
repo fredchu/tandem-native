@@ -293,6 +293,42 @@ nonisolated final class ReaderTests: XCTestCase {
         }
     }
 
+    // 字放到最大時，每一種說明的按鈕都要整顆在畫面裡，說明也要讀得到最後一個字。小螢幕與橫放最擠
+    @MainActor private func checkLargeProblems(_ way: UIDeviceOrientation, _ tag: String) async throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (kind, buttons, end, title) in [("stuck", ["再試一次", "回書櫃"], "關掉重開。", "打不開"), ("noSpace", ["再試一次", "回書櫃"], "再試一次。", "手機沒有空間了"), ("unreadable", ["重新抓一次", "回書櫃"], "重新抓。", "內容讀不出來"),
+                                     ("missing", ["回書櫃"], "移走了。", "書櫃裡沒有這一篇了"), ("notOnDevice", ["有網路時幫我存", "再試一次"], "自動存好。", "還沒存到手機")] {
+            XCUIDevice.shared.orientation = .portrait
+            try await launch(["-readerError", kind, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+            continueAfterFailure = true
+            find("巷口的書店")
+            row("巷口的書店").tap()
+            XCTAssertTrue(app.buttons[buttons[0]].waitForExistence(timeout: 5), kind)
+            XCUIDevice.shared.orientation = way
+            sleep(2) // 等鍵盤收完、畫面轉好
+            shot("large-" + tag + "-" + kind)
+            let window = app.windows.firstMatch.frame
+            var top = window.maxY
+            for name in buttons {
+                let f = app.buttons[name].frame
+                top = min(top, f.minY)
+                XCTAssertTrue(app.buttons[name].isHittable, "\(kind) \(name) 按不到")
+                XCTAssertTrue(f.minY >= 60 && f.maxY <= window.maxY - 20, "\(kind) \(name) 沒有整顆在畫面裡：\(f) 畫面 \(window)")
+            }
+            let head = app.staticTexts[title].frame
+            XCTAssertTrue(head.minY >= 60 && head.maxY <= top + 1, "\(kind) 一打開看不到標題：\(head)")
+            let words = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", end)).firstMatch
+            XCTAssertTrue(words.exists, kind)
+            for _ in 0 ..< 8 where words.frame.maxY > top + 1 {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: top - 20))
+                from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -60)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertLessThanOrEqual(words.frame.maxY, top + 1, "\(kind) 說明的結尾捲不出來")
+        }
+    }
+    @MainActor func testLargeProblemsPortrait() async throws { try await checkLargeProblems(.portrait, "tall") }
+    @MainActor func testLargeProblemsLandscape() async throws { try await checkLargeProblems(.landscapeLeft, "wide") }
+
     // 這台離線讀到一處、另一台讀到別處：要問，不可自己跳
     @MainActor func testConflictAsks() async throws {
         try await launch()

@@ -183,7 +183,7 @@ private struct ReaderPage: View {
         do throws(ReaderError) {
             #if DEBUG
             if let i = CommandLine.arguments.firstIndex(of: "-readerError"), attempt == 0 {
-                throw ["missing": ReaderError.missing, "unreadable": .unreadable, "stuck": .stuck][CommandLine.arguments[i + 1]] ?? .notOnDevice
+                throw ["missing": ReaderError.missing, "unreadable": .unreadable, "stuck": .stuck, "noSpace": .noSpace][CommandLine.arguments[i + 1]] ?? .notOnDevice
             }
             #endif
             let s = try await store.openReader(id)
@@ -455,31 +455,53 @@ private struct ReaderProblem: View {
     @State private var full = false
 
     var body: some View {
-        ContentUnavailableView {
-            if error == .stuck && typeSize.isAccessibilitySize {
-                Text(title)
-            } else {
-                Label(title, systemImage: icon)
-            }
-        } description: {
-            if let item = store.items.first(where: { $0.id == store.currentID(for: id) }) { Text(item.title).accessibilityIdentifier("reader.title") }
-            Text(promised ? "記下了，有網路就會存。" : detail)
-        } actions: {
-            switch error {
-            case .notOnDevice:
-                if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
-                Button("再試一次", action: retry).buttonStyle(.glass)
-            case .noSpace, .stuck:
-                Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
-                Button("回書櫃") { dismiss() }.buttonStyle(.glass)
-            case .missing:
-                Button("回書櫃") { dismiss() }.buttonStyle(.glass)
-            case .unreadable:
-                Button("重新抓一次", action: retry).buttonStyle(.glass)
-                Button("回書櫃") { dismiss() }.buttonStyle(.glass)
-            }
+        Group {
+            if typeSize.isAccessibilitySize { large }
+            else { ContentUnavailableView { Label(title, systemImage: icon) } description: { words } actions: { actions } }
         }
         .task { full = (await Space.free() ?? .max) < Space.gone }
+    }
+
+    // 字放很大時說明可能比螢幕還長：按鈕固定在底下，只有說明會捲，才不會把按鈕擠出畫面
+    private var large: some View {
+        VStack(spacing: 12) {
+            GeometryReader { room in
+                ScrollView {
+                    VStack(spacing: 12) {
+                        Text(title).font(.title2.bold())
+                        VStack(spacing: 12) { words }.font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.center).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: room.size.height) // 放得下就置中，放不下就從標題開始
+                }
+                .scrollBounceBehavior(.basedOnSize).scrollIndicatorsFlash(onAppear: true)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { actions }
+                VStack(spacing: 12) { actions }
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var words: some View {
+        if let item = store.items.first(where: { $0.id == store.currentID(for: id) }) { Text(item.title).accessibilityIdentifier("reader.title") }
+        Text(promised ? "記下了，有網路就會存。" : detail)
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch error {
+        case .notOnDevice:
+            if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
+            Button("再試一次", action: retry).buttonStyle(.glass)
+        case .noSpace, .stuck:
+            Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
+            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+        case .missing:
+            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+        case .unreadable:
+            Button("重新抓一次", action: retry).buttonStyle(.glass)
+            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+        }
     }
 
     private var title: String {
