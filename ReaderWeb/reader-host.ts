@@ -174,7 +174,7 @@ const lineAt=()=>line!.getBoundingClientRect().top-host.getBoundingClientRect().
 function watch(){
   line=null
   if(loading||!touched||book.flow!=='y'||!book.ix||!root.querySelector('img.broken'))return
-  const off=Math.min(book.topPos().off,book.ix.T.length-1)
+  const off=Math.min(topOff(book),book.ix.T.length-1)
   line=rangeOf(book.ix,off,off+1)
   if(line)lineY=lineAt()
 }
