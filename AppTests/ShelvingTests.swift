@@ -50,6 +50,32 @@ import Testing
         #expect(Shelving.sorted(items, by: .published).map(\.id) == ["new", "old", "none"])
     }
 
+    // 剪藏的推文常常沒有發表日：用加入那天排，不要沉到最底
+    @Test func undatedArticlesUseTheDayTheyWereAdded() {
+        let cal = Calendar.current
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 15))!
+        func at(_ day: Int, _ hour: Int) -> Double { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour))!.timeIntervalSince1970 }
+        let items = [
+            item("無日期的書", .epub, "s", added: at(19, 14)),
+            item("昨天發表", .md, "s", pub: "2026-12-18", added: at(19, 13)),
+            item("剛剪藏", .md, "s", added: at(19, 12)),
+            item("今天發表，較早加入", .md, "s", pub: "2026-12-19", added: at(19, 9)),
+            item("今天凌晨剪藏", .md, "s", added: at(19, 0)),
+            item("昨天深夜剪藏", .md, "s", added: at(18, 23)),
+            item("只有年月", .md, "s", pub: "2026-12", added: at(19, 11)),
+            item("只有年", .epub, "s", pub: "2025", added: at(19, 10)),
+            item("加入時間也看不懂", .md, "s"),
+        ]
+        let sorted = Shelving.sorted(items, by: .published)
+        #expect(sorted.map(\.id) == ["剛剪藏", "今天發表，較早加入", "今天凌晨剪藏", "昨天發表", "昨天深夜剪藏", "只有年月", "只有年", "無日期的書", "加入時間也看不懂"])
+        let sections = Shelving.sections(sorted, by: .published, now: now)
+        #expect(sections.map(\.title) == ["今天", "昨天", "12 月", "2025 年 1 月", "沒有日期"])
+        #expect(sections.map(\.items.count) == [3, 2, 1, 1, 2])
+        for _ in 0 ..< 200 { #expect(Shelving.sorted(items.shuffled(), by: .published).map(\.id) == sorted.map(\.id)) }
+        // 借用的日期只拿來排，不可以變成發表日
+        #expect(sorted[0].published == nil && sorted[0].pubSort == nil)
+    }
+
     @Test func sectionTitles() {
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 1
