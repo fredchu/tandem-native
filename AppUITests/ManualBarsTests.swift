@@ -178,16 +178,22 @@ nonisolated final class ManualBarsTests: XCTestCase {
         choose("閱讀方式", "單欄翻頁")
         swipe(-1); swipe(-1)
         // 最上面那一段，就算只剩最後一行露出來也算。不能用 line：它會跳過那一行，掉了也量不出來
-        let edge = region.minY + 20
-        let n = web.staticTexts.allElementsBoundByIndex.firstIndex { $0.frame.maxY > edge } ?? 0
+        // 露出不到 20 點不算：這裡一行字佔 80 點上下，那是上一段藏在留白裡的下緣
+        func first() -> Int {
+            let edge = region.minY + 20
+            return web.staticTexts.allElementsBoundByIndex.firstIndex { $0.frame.maxY > edge } ?? 0
+        }
+        let n = first()
         func from() -> Double { top(n) - region.minY }
         let at = from()
         for (name, go) in [("收底部", { self.press(self.deck) }), ("開底部", { self.press(self.deck) }), ("全螢幕", { self.tapMiddle() }), ("離開", { self.press(self.leave) })] as [(String, () -> Void)] {
             go()
-            print("SCROLL|翻頁|\(name)|離上緣 \(from())|原本 \(at)")
+            let now = first()
+            print("SCROLL|翻頁|\(name)|第 \(now) 段，原本第 \(n) 段|離上緣 \(from())|原本 \(at)")
+            // 開關前後用同一把尺找最上面那一段。變小是前一段跑回來，變大是這一段不見了
+            XCTAssertEqual(now, n, name + "：最上面換了一段")
             // 這一頁要留在原處。第一行常是上一段的尾巴，那一段的上緣在畫面外，所以比「動了多少」，不比正負
             XCTAssertEqual(from(), at, accuracy: 2, name + "：第一行換了")
-            if n > 0 { XCTAssertLessThanOrEqual(web.staticTexts.element(boundBy: n - 1).frame.maxY, region.minY + 2, name + "：前一段跑回來了") }
             keep((orientation == .portrait ? "portrait" : "landscape") + "-page-" + name)
         }
         // 剛翻過去就馬上點，不可以退回前一頁

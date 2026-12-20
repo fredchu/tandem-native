@@ -3,7 +3,7 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
-import {lead,startAt,topOff} from './lead'
+import {lead,startAt,topOff,topSound} from './lead'
 import {ctxAt,rangeOf} from './upstream/src/reader/textindex'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
@@ -40,7 +40,7 @@ function currentPos(){
   const all=overall(frac)
   const p:any={ch,off,ctx,frac,all,at:Date.now()}
   if(item.audio){
-    const i=book.topCue()
+    const i=topSound(book,off)
     if(i>=0){p.cue=i;p.sec=book.cues[i].start}
   }
   return lastGood=p
@@ -174,7 +174,7 @@ const lineAt=()=>line!.getBoundingClientRect().top-host.getBoundingClientRect().
 function watch(){
   line=null
   if(loading||!touched||book.flow!=='y'||!book.ix||!root.querySelector('img.broken'))return
-  const off=Math.min(book.topPos().off,book.ix.T.length-1)
+  const off=Math.min(topOff(book),book.ix.T.length-1)
   line=rangeOf(book.ix,off,off+1)
   if(line)lineY=lineAt()
 }

@@ -1,5 +1,5 @@
 import type {Book} from './upstream/src/reader/engine'
-import type {buildIndex} from './upstream/src/reader/textindex'
+import {offsetAt,rangeOf,type buildIndex} from './upstream/src/reader/textindex'
 
 // 單欄翻頁：遮罩之後，這一頁最上面的東西。k＝第幾個字；比那行字更上面還有圖，就連 img 一起給
 export function lead(root:HTMLElement,{nodes,ni,off,T}:ReturnType<typeof buildIndex>,clip=root.style.clipPath){
@@ -24,7 +24,31 @@ export function lead(root:HTMLElement,{nodes,ni,off,T}:ReturnType<typeof buildIn
 // 讀到第幾個字。引擎拿這一行正中間去問：單欄翻頁的第一行常是上一段的尾巴，只有幾個字，中間是空的，會答成下一段
 export function topOff(book:Book){
   const clip=book.flow==='page'&&book.ix?.T.length?book.root.style.clipPath:''
-  return clip?lead(book.root,book.ix!,clip).k:book.topPos().off
+  if(clip)return lead(book.root,book.ix!,clip).k
+  const {off}=book.topPos()
+  if(book.flow!=='y'||!book.ix||!off)return off
+  // 上下捲動也會答成下一段：答的字在那一點下面，前一個字才在那一行。這時改記那一行的第一個字
+  const {y}=book.readPoint(),box=(k:number)=>rangeOf(book.ix!,k,k+1)?.getBoundingClientRect()
+  const on=(k:number)=>{const r=box(k);return !!r&&r.top<=y&&r.bottom>y}
+  if((box(off)?.top??Infinity)<=y)return off
+  let k=off
+  while(k&&on(k-1))k--
+  return k
+}
+// 讀到第幾句聲音，下次從那裡唸。引擎也是問正中間：答的字不在最上面那一行時，改用那一行的第一個字。
+// 那個字不唸（小標題）時引擎會退回前一句，改成下面第一句；中間有對不上原文的句子就從它開始，不跳過
+export function topSound(book:Book,off=topOff(book)){
+  const i=book.topCue()
+  if(i<0||!book.ix||!book.aix||(book.flow!=='y'&&book.flow!=='page'))return i
+  const box=(k:number)=>rangeOf(book.ix!,k,k+1)?.getBoundingClientRect(),line=box(off),middle=book.topPos().off,asked=box(middle)
+  if(!line)return i
+  const at=asked&&asked.top<line.bottom&&asked.bottom>line.top?middle:off
+  const k=offsetAt(book.aix,book.ix.nodes[book.ix.ni[at]],book.ix.off[at]),now=book.spans[i-book.cueFrom]
+  if(at===middle&&now&&now[0]<=k&&now[1]>k)return i
+  let j=book.spans.findIndex(s=>s&&s[1]>k)
+  if(j<0)return i
+  if(book.spans[j]![0]>k)while(j&&!book.spans[j-1])j--
+  return book.cueFrom+j
 }
 // 讓正式卡從那一行（或那張圖）開始
 export function startAt(book:Book,{k,img}:{k:number,img:number}){
