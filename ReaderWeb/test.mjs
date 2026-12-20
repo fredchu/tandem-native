@@ -47,7 +47,20 @@ test('五類示範內容各十個位置',async t=>{
     await Promise.all([a,b].map(p=>p.evaluate(async()=>{await document.fonts.ready; await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))})))
     for(let i=0;i<10;i++){
       const [x,y]=await Promise.all([a,b].map(p=>p.evaluate(i=>window.reader.sample(i/10),i)))
-      for(const k of ['ch','off','ctx'])assert.deepEqual(x[k],y[k],JSON.stringify({title:item.title,i,x,y}))
+      // 網頁版問的是那一行正中間。那一行短到蓋不到正中間時，它會答成下一段。在網頁版的畫面上量：是短行，就一定要答那一行的開頭
+      const short=await b.evaluate(()=>{
+        const main=document.querySelector('main'),box=main.getBoundingClientRect(),bk=main.querySelector('.bk'),range=document.createRange()
+        if(document.body.dataset.flow==='vrl')return null
+        const y=Math.max(box.top+24,bk.getBoundingClientRect().top+8),walker=document.createTreeWalker(bk,NodeFilter.SHOW_TEXT),on=[]
+        for(let n;n=walker.nextNode();)for(let k=0;k<n.length;k++){
+          range.setStart(n,k);range.setEnd(n,k+1)
+          const r=range.getBoundingClientRect()
+          if(r.width&&r.top<=y&&r.bottom>y)on.push({right:r.right,text:n.data.slice(k,k+24).trim()})
+        }
+        return on.length&&Math.max(...on.map(r=>r.right))<box.left+box.width/2?on[0].text:null
+      })
+      if(short===null)for(const k of ['ch','off','ctx'])assert.deepEqual(x[k],y[k],JSON.stringify({title:item.title,i,x,y}))
+      else assert.ok(x.ch===y.ch&&x.ctx===short&&x.off<y.off,JSON.stringify({title:item.title,i,short,x,y}))
       assert.ok(typeof x.ctx==="string" && Math.abs(x.all-y.all)<.001)
     }
   }
