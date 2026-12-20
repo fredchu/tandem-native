@@ -2,7 +2,8 @@ import {pager} from './pager'
 import {getS2T,type Book} from './upstream/src/reader/engine'
 
 export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos:any)=>Promise<void>,
-  openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean,changed:()=>void){
+  openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean,changed:()=>void,
+  settled:(root:HTMLElement)=>Promise<unknown>,speaking:()=>number){
   const data=document.body.dataset
   let pages=false, sequence=0
   function apply(options:any={}){
@@ -27,7 +28,7 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
     book.s2t=converter
     await openAt(book.ch,{ch:book.ch,off})
   }
-  const pagesUI=pager(host,current,jump,loading,changed)
+  const pagesUI=pager(host,current,jump,loading,changed,flow,settled,speaking)
   function tap(event:MouseEvent){
     const book=current()
     if(book.flow==='y')return false

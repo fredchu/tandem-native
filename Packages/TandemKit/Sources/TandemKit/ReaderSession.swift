@@ -37,6 +37,7 @@ public final class ReaderSession {
   @ObservationIgnored private var book: Book?
   @ObservationIgnored private var local: LocalReader?
   @ObservationIgnored private var style: ReaderStyle?
+  @ObservationIgnored private var troubles: [Int: Trouble] = [:]  // 每章上次為什麼沒抓到
   @ObservationIgnored private var asked: (script: String, arguments: [String: Any])?
   @ObservationIgnored private var position: Position?  // 最後一次量得到的位置；重新載入也回到這裡
   private struct FailedSave { let local: Position? }
@@ -81,7 +82,7 @@ public final class ReaderSession {
     local.loaded = { [weak self] in self?.begin() }
     local.received = { [weak self] in self?.receive($0) }
     local.terminated = { [weak self] in self?.loadPage() }
-    local.fetchChapter = { [weak self] in await self?.bring($0) ?? .cancelled }
+    local.fetchChapter = { [weak self] in await self?.bring($0, quiet: true) ?? .cancelled }
     loadPage()
   }
 
@@ -194,10 +195,12 @@ public final class ReaderSession {
   private func lacks(_ n: Int) -> Bool { rest.contains(n) }
   var lacksRemote: Bool { store?.records[id]?.conflict.map { lacks($0.ch) } ?? false }
   // 把還沒存的一章抓進手機。網頁要那一章時也走這裡，網頁自己不連網。
-  private func bring(_ n: Int) async -> Trouble? {
+  // 網頁會先去抓隔壁章。抓不到先記著，等網頁說人真的要去那章，才改連線狀況。
+  private func bring(_ n: Int, quiet: Bool = false) async -> Trouble? {
     guard let store else { return .cancelled }
     let trouble = await store.attempt { [item] in await store.chapter(item.id, n, urgent: true) }
-    store.judgeSingle(trouble)
+    troubles[n] = trouble
+    if !quiet { store.judgeSingle(trouble) }
     return trouble
   }
 
@@ -271,6 +274,7 @@ public final class ReaderSession {
     case "bottom": moved = true; onScroll?(.bottom)
     default: break
     }
+    if let n = message["missed"] as? Int { store?.judgeSingle(troubles[n]) }
     if let away = message["away"] as? Bool { isAway = away }
     if let seconds = message["passage"] as? Double { onPassage?(seconds) }
     if message["blank"] != nil { onTap?(.blank) }

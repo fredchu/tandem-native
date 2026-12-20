@@ -11,7 +11,7 @@ let quiet=[NaN,NaN], spot=[0,0], size=[0,0], timer=0, turn=0
 const voice=listening(host,{book:()=>book,loading:()=>loading,openAt,hush,pin,post:data=>post(data),arrived:()=>post({position:currentPos(),length})})
 const sleep=(ms:number)=>new Promise(done=>setTimeout(done,ms))
 const post=(data:object)=>(window as any).webkit?.messageHandlers.reader.postMessage(data)
-const layout=typography(host,()=>book,jump,openAt,()=>loading,finished)
+const layout=typography(host,()=>book,jump,openAt,()=>loading,finished,settled,voice.cue)
 let laterStyle:any, pending=false
 function finished(){
   if(laterStyle){const style=laterStyle;laterStyle=null;apply(style)}
@@ -77,7 +77,7 @@ function pin(){
   }
 }
 // 內文的圖與字型都在本機，等它們排好再定位，不然位置會被推走
-function settled(){
+function settled(root:HTMLElement){
   root.offsetHeight  // 先排版，字體檔才會開始載，不然 ready 會以為不用等
   const images=[...root.querySelectorAll('img')].map(img=>{
     img.loading='eager'
@@ -111,16 +111,20 @@ note.addEventListener('click',event=>{
   if(button.dataset.act==='again')again?.()
 })
 async function openAt(n:number,pos:any){
-  layout.pagesUI.clear()
+  layout.pagesUI.rest()
   loading=true
   voice.stop()  // 捲到一半就換章，不可以把新的一章帶走
   const mine=++turn
   say()
   const slow=setTimeout(()=>{if(mine===turn)fetching()},400)
+  // 先在底下備好，到齊了才換上去。這段時間畫面還是原來那一章
+  const slot=layout.pagesUI.load(n)
   try{
-    if(!await book.show(n)||!root.isConnected)return false
+    await slot.done
+    if(mine!==turn||!root.isConnected)return false
   }catch(error:any){
     if(mine!==turn)return false
+    post({missed:n})  // 提早備章抓不到時 App 不出聲，人真的要去那章才算數
     if(book.ch<0||!root.childElementCount){
       if(error?.status!==410||gone===n)throw error
       gone=n
@@ -130,9 +134,8 @@ async function openAt(n:number,pos:any){
     absent(n,error?.status===410,()=>void jump(n,pos))
     return false
   }finally{clearTimeout(slow)}
-  if(mine===turn)say()
-  await settled()
-  if(mine!==turn)return false
+  say()
+  layout.pagesUI.adopt(slot)
   applyFlow()
   book.resetScroll()
   marksUI.paint()
@@ -222,9 +225,13 @@ function apply(style:any){
   },
   ...marksUI,...voice.api,
   convert:layout.convert,
-  jump,apply,currentPos,absent,fetching,
+  async jump(n:number,pos:any,anchor?:string|null,user=true){
+    if(pos||anchor||!await layout.pagesUI.go(n))await jump(n,pos,anchor,user)
+  },
+  apply,currentPos,absent,fetching,
   // 剛補到的圖重新載入；在畫面上方的圖長高時，把內文推回原位
   images(){
+    if(book&&!loading&&!layout.pagesUI.busy())layout.pagesUI.clear()  // 備好的隔壁章可能也缺那張圖，重備
     for(const img of root.querySelectorAll<HTMLImageElement>('img.broken')){
       if(!img.src.startsWith('tandem:'))continue
       img.addEventListener('load',()=>{
