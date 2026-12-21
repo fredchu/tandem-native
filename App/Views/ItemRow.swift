@@ -47,6 +47,7 @@ struct ItemRow: View {
 
     private var metadata: [String] {
         var p: [String] = []
+        if !item.author.isEmpty { p.append(item.author) }
         if let d = item.published { p.append(d.prec == "year" ? "\(d.date) 年" : d.date.replacingOccurrences(of: "-", with: "/")) }
         if showsSource { p.append(item.source) }
         if let a = item.audioDuration { p.append("有聲 \(Duration.short(a))") }
