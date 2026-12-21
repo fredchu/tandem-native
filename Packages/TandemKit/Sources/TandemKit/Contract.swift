@@ -38,6 +38,7 @@ public struct LibraryItem: Identifiable, Hashable, Sendable {
     public var pinned = false // 按過「存到手機」
     public var hasConflict = false
     public var coverFile: URL? // 本機檔案
+    public var coverPath: String? // 伺服器上的封面；用 LibraryStore.cover(for:) 拿本機的小圖
 
     public init(id: String, no: Int? = nil, kind: ItemKind, title: String, author: String = "", source: String,
                 category: String? = nil, added: Date, firstSeen: Date? = nil) {

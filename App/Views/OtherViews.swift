@@ -163,27 +163,33 @@ private struct BookCell: View {
 
 struct Cover: View {
     let item: LibraryItem
+    var small = false // 清單列左邊的小封面：佔位只畫條紋，不寫字
     @Environment(\.palette) private var palette
+    @Environment(LibraryStore.self) private var store
     @State private var image: UIImage?
     var body: some View {
         Color.clear.overlay {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else {
                 VStack(spacing: 0) {
-                    Stripes(id: item.id).frame(height: 5)
-                    Text(item.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.ink).lineLimit(4)
-                        .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    Text(CatNo.text(item.no)).font(.numeral(13, relativeTo: .caption)).foregroundStyle(palette.ink3)
-                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    Stripes(id: item.id).frame(height: small ? 3 : 5)
+                    if small { Spacer(minLength: 0) } else {
+                        Text(item.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.ink).lineLimit(4)
+                            .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        Text(CatNo.text(item.no)).font(.numeral(13, relativeTo: .caption)).foregroundStyle(palette.ink3)
+                            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .background(palette.card)
             }
         }
         .clipped()
         .accessibilityHidden(true)
-        .task(id: item.coverFile) {
-            guard let f = item.coverFile else { image = nil; return }
-            image = await UIImage(contentsOfFile: f.path)?.byPreparingThumbnail(ofSize: CGSize(width: 400, height: 600))
+        // 捲到才抓；捲走了就不等。同一張封面由資料層負責只抓一次
+        .task(id: [item.coverFile?.path, item.coverPath]) {
+            guard let f = await store.cover(for: item) else { image = nil; return }
+            let size = small ? CGSize(width: 120, height: 180) : CGSize(width: 400, height: 600)
+            image = await UIImage(contentsOfFile: f.path)?.byPreparingThumbnail(ofSize: size)
         }
     }
 }

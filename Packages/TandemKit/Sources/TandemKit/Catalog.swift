@@ -44,6 +44,7 @@ struct Entry: Codable, Sendable, Equatable {
   var added: Double, no: Int?, category: String?, published: PubDate?, pubSort: String?
   var audio: Audio?, bilingual: Bool?, imageBook: Bool?, simplified: Bool?, chapters: Int?
   var progress: Position?
+  var coverUrl: String?  // 伺服器上的封面網址；自己的封面、配對有聲書的、或來源標誌
   var addedAt: Date { Date(timeIntervalSince1970: added / 1000) }
 }
 // 代號、種類、標題、來源缺一不可；其餘看不懂就只丟那一格。
@@ -66,6 +67,7 @@ extension Entry {
     simplified = c.maybe(Bool.self, .simplified)
     chapters = c.count(.chapters)
     progress = c.maybe(Position.self, .progress)
+    coverUrl = c.maybe(String.self, .coverUrl)
   }
 }
 extension Entry.Audio {
@@ -104,6 +106,7 @@ struct Record: Codable, Sendable, Equatable {
     v.imageBook = e.imageBook ?? false
     v.simplified = e.simplified ?? false
     v.chapters = e.chapters ?? 1
+    v.coverPath = e.coverUrl
     let p = place
     v.progress = p?.all
     v.progressChapter = p?.ch

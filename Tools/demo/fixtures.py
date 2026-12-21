@@ -27,9 +27,19 @@ demo['epub'](books / 'two.epub', '雙語晨讀', [('河岸', lines)])
 pod = root / 'podcast'
 pod.mkdir(exist_ok=True)
 demo['epub'](pod / 'episode.epub', '清晨節目', demo['SCENES'])
+def png(path, color):
+    """一張 120×180 純色圖，下面一條深色帶，當來源標誌"""
+    import struct, zlib
+    w, h = 120, 180
+    raw = b''.join(b'\0' + bytes((30, 30, 30) if 126 < y < 144 else color) * w for y in range(h))
+    chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+logo = root / 'logo.png'
+png(logo, (60, 110, 190))
 for i in range(int(os.environ.get('COUNT',30))):
     body = ('这个星期我们来这里读书，看到许多蓝色的鸟儿飞过树林。' if i == 0 else '雨後的山路，石階旁有一株剛發芽的小樹。')
-    text = f'# 清晨散步 {i}\n\n' + (body+'\n\n') * 100
+    # 第 10 篇起有作者、共用一張來源標誌；前面的沒有作者、沒有封面
+    text = ('---\nauthor: 晨間電子報\n---\n' if i >= 10 else '') + f'# 清晨散步 {i}\n\n' + (body+'\n\n') * 100
     if i == 1:
         text += '![外站](https://example.invalid/test.jpg)\n'
     (books / f'article{i}.md').write_text(text)
@@ -59,4 +69,4 @@ sources = [dict(type=t,path=str(books),label=label) for t,label in [('epub','書
 sources.append(dict(type='epub',path=str(pod),label='Podcast'))
 if os.environ.get('GAPS'):
     sources.append(dict(type='epub',path=str(root / 'gaps'),label='缺檔'))
-(root / 'demo.yaml').write_text(json.dumps(dict(sources=sources),ensure_ascii=False))
+(root / 'demo.yaml').write_text(json.dumps(dict(sources=sources, sourceCovers={'晨間電子報': str(logo)}),ensure_ascii=False))

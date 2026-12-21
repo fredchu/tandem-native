@@ -10,6 +10,17 @@ struct ItemRow: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Cover(item: item, small: true).frame(width: 40, height: 54).padding(.top, 2) // 跟網頁版一樣大
+            text
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private var text: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8)
@@ -27,10 +38,7 @@ struct ItemRow: View {
             numbered.font(.footnote).foregroundStyle(palette.tapeDim).fixedSize(horizontal: false, vertical: true)
             if let p = item.progress, p > 0.005, p < 0.995 { ProgressLine(value: p).padding(.top, 4) }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(.rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var conflict: some View { if let c = item.conflictWords { Text(c).font(.caption) } }

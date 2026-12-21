@@ -468,6 +468,13 @@ public final class LibraryStore {
     unshown = []
     counts()
   }
+  @ObservationIgnored private lazy var covers: Covers? = env.map { Covers(dir: $0.root.appending(path: "covers", directoryHint: .isDirectory)) }
+  // 封面的本機小圖：存好的內文包裡有就用它，不然用伺服器給的封面（抓一次存著）。沒有或抓不到回 nil
+  public func cover(for item: LibraryItem) async -> URL? {
+    if let f = item.coverFile { return f }
+    guard let path = item.coverPath, let covers else { return nil }
+    return await covers.file(path, fetch)
+  }
   private func display(_ row: Record) -> LibraryItem {
     var item = row.item
     if let root = env?.root, let content = row.bundle, let path = content.cover {
