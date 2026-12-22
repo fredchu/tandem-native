@@ -90,6 +90,15 @@ extension View {
         #endif
     }
 
+    // 眼鏡的標題後面是空的，清單捲上去會跟字疊在一起。用外框底色蓋實，一路蓋到視窗頂
+    @ViewBuilder func coversTop(_ color: Color) -> some View {
+        #if os(visionOS)
+        background(color, ignoresSafeAreaEdges: .top)
+        #else
+        self
+        #endif
+    }
+
     // 清單（list）或清單上面的一行字，跟標題對齊同一條線
     @ViewBuilder func columned(list: Bool = true) -> some View {
         #if os(visionOS)

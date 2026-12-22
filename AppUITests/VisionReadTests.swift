@@ -157,6 +157,33 @@ nonisolated final class VisionReadTests: XCTestCase {
         XCTAssertTrue(web.staticTexts.firstMatch.waitForExistence(timeout: 15))
     }
 
+    // 只看畫面：清單捲上去之後，標題與分組列後面看不到清單的字
+    @MainActor func testScrolledUnderTitle() throws {
+        let server = try FakeLibrary()
+        server.moreBooks = 60
+        defer { server.stop() }
+        continueAfterFailure = false
+        for tab in ["articles", "books", "home", "search"] {
+            let app = self.app
+            app.launchArguments = ["-server", server.url, "-fresh", "-tab", tab, "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+            app.launch()
+            if tab == "search" {
+                let field = app.searchFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 10))
+                field.tap()
+                field.typeText("甲刊")
+            }
+            let title = tab == "books" ? "書1" : "刊0"
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20), tab)
+            sleep(1)
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)))
+            sleep(8) // 外面約六秒拍一張
+            app.terminate()
+        }
+    }
+
     @MainActor func testNoteStays() {
         open("books", "港邊的一日")
         select()

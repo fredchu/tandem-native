@@ -282,6 +282,7 @@ struct GroupStrip: View {
         .padding(.horizontal, 16 + side)
         .padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .coversTop(palette.tape)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { whole = $0 }
         .onChange(of: pill) { _, p in
             guard let p, viewport > 0 else { return }

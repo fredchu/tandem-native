@@ -104,6 +104,7 @@ extension View {
 // 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線。眼鏡的清單置中，標題也照這樣移
 private struct TapeTitle: ViewModifier {
     let title: String, subtitle: String, wide: Bool
+    @Environment(\.palette) private var palette
     @State private var room = CGSize.zero // 寬度，和左邊要讓開多少
     private var safe: Double { room.height + (room.width > 0 ? Column.side(room.width, wide: wide) : 0) }
     func body(content: Content) -> some View {
@@ -131,6 +132,7 @@ private struct TapeTitle: ViewModifier {
                 }
             }
             .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.width, height: $0.safeAreaInsets.leading) } action: { room = $0 }
+            .overlay(alignment: .top) { Color.clear.frame(height: 0).coversTop(palette.tape) }
             .overlay(alignment: .bottom) { UndoBar() }
     }
 }
