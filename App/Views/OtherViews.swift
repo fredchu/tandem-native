@@ -29,11 +29,12 @@ struct HomeView: View {
                 }
             }
             .tapeList()
+            .columned()
             .tapeBackground()
             .refreshable { await store.refresh() }
             .overlay { if reading.isEmpty, arrivals.isEmpty { EmptyGroup(title: "最近沒有新東西", words: "到「文章」或「書」挑一篇來讀。") } }
             .tapeTitle("並讀")
-            .safeAreaInset(edge: .top, spacing: 0) { StatusLine() }
+            .safeAreaInset(edge: .top, spacing: 0) { StatusLine().columned(list: false) }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("設定", systemImage: "gearshape") { showsSettings = true } } }
             .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: reading + arrivals) } }
@@ -43,14 +44,13 @@ struct HomeView: View {
 
     @ViewBuilder private func rows(_ title: String, _ items: [LibraryItem]) -> some View {
         if !items.isEmpty {
-            Section {
+            TapeSection {
                 ForEach(items) { item in
                     ItemLink(item: item)
-                        
                         .contextMenu { ItemMenu(item: item) }
                         .tapeRow()
                 }
-            } header: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white).tapeHeader() }
+            } title: { Text(title).font(.title3.weight(.bold)).foregroundStyle(.white).tapeHeader() }
         }
     }
 }
@@ -118,7 +118,11 @@ struct BookGrid: View {
     @State private var visible = VisibleRows()
     @Environment(LibraryStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(visionOS)
+    private let cell = 150.0
+    #else
     @ScaledMetric private var cell = 100.0
+    #endif
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -156,6 +160,9 @@ private struct BookCell: View {
             }
             if !item.author.isEmpty { Text(item.author).font(.caption).foregroundStyle(palette.tapeDim).lineLimit(1) }
         }
+        #if os(visionOS)
+        .contentShape(.hoverEffect, .rect(cornerRadius: 8))
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.coverSpoken)
     }
@@ -206,6 +213,7 @@ struct SearchView: View {
                     .tapeRow()
             }
             .tapeList()
+            .columned()
             .tapeBackground()
             .overlay {
                 if store.items.isEmpty { EmptyGroup() }
@@ -214,7 +222,7 @@ struct SearchView: View {
                 } else if hits.isEmpty { ContentUnavailableView("找不到符合的項目", systemImage: "magnifyingglass", description: Text("試試少打幾個字，或換個關鍵字。")) }
             }
             .tapeTitle("搜尋")
-            .safeAreaInset(edge: .top, spacing: 0) { StatusLine() }
+            .safeAreaInset(edge: .top, spacing: 0) { StatusLine().columned(list: false) }
             .modifier(OpensFullText())
             .navigationDestination(for: String.self) { ReaderView(id: $0) { Shelving.next(after: $0, in: hits) } }
         }
