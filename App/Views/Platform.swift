@@ -53,10 +53,21 @@ struct TapeSection<Title: View, Rows: View>: View {
     }
 }
 
+extension Palette {
+    // 蓋在內文上的面板用什麼色。visionOS 系統元件的字一律是白的，放淺色面板上看不見，所以淺色主題也用深色面板
+    var panel: Palette {
+        #if os(visionOS)
+        id.isDark ? self : Palette(.night)
+        #else
+        self
+        #endif
+    }
+}
+
 extension View {
     @ViewBuilder func softKey() -> some View {
         #if os(visionOS)
-        buttonStyle(.bordered).buttonBorderShape(.capsule)
+        buttonStyle(.bordered).buttonBorderShape(.capsule).tint(nil) // 帶著強調色的話，整顆會塗成跟圖示同色
         #else
         buttonStyle(.glass)
         #endif
@@ -88,10 +99,25 @@ extension View {
         #endif
     }
 
-    // 眼鏡會把強調色塗滿選單鍵，看起來像已經選了什麼；改回跟旁邊的鍵一樣
+    // 眼鏡會把強調色塗滿整顆鍵，字和圖示就看不見；所以面板與選單鍵不帶強調色
     @ViewBuilder func quietMenu() -> some View {
         #if os(visionOS)
         tint(nil)
+        #else
+        self
+        #endif
+    }
+    @ViewBuilder func panelTint(_ color: Color) -> some View {
+        #if os(visionOS)
+        tint(nil)
+        #else
+        tint(color)
+        #endif
+    }
+    // 疊在圖片上的鍵：圖很亮時也要看得到
+    @ViewBuilder func darkKey() -> some View {
+        #if os(visionOS)
+        tint(.black)
         #else
         self
         #endif

@@ -157,7 +157,7 @@ function say(text='',again:(()=>void)|null=null,wait=false){
 }
 function absent(n:number,broken:boolean,again?:()=>void){
   const name='「'+(book.item.chapters[n]?.title||'第 '+(n+1)+' 章')+'」'
-  say(broken?name+'的內容打不開。':name+'還沒存進手機，現在連不上。有網路時再試一次。',again)
+  say(broken?name+'的內容打不開。':name+'還沒存進'+((window as any).device??'手機')+'，現在連不上。有網路時再試一次。',again)
 }
 const fetching=()=>say('正在抓這一章…',null,true)
 note.addEventListener('click',event=>{

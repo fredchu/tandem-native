@@ -79,6 +79,9 @@ private struct ReaderPage: View {
         .toolbarVisibility(.hidden, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
         .task(id: attempt) { await start() }
+        #if DEBUG && os(visionOS)
+        .task(id: session?.isReady) { if session?.isReady == true { await Self.resizeTwice() } }
+        #endif
         .task(id: session?.isReady) { if let session, session.isReady { flow.watch(session.webView) } }
         .onChange(of: turnsSideways, initial: true) { sideways = $1 }
         .onChange(of: offer) { if let offer, Spoken.isOn() { Spoken.say("可以\(offer)") } }
@@ -93,8 +96,8 @@ private struct ReaderPage: View {
         .onChange(of: item?.id) { old, new in if let new, playback.reading == old { playback.reading = new } }
         .onChange(of: item?.text) { _, new in if new == .complete, failure == .notOnDevice || failure == .noSpace { failure = nil; attempt += 1 } }
         .onChange(of: session?.conflict == nil) { if $1 { jumped = false } } // 這次衝突結案了，下一次還要問
-        .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette) } }
-        .sheet(item: $draft) { MarkEditor(itemID: session?.item.id ?? id, draft: $0).environment(\.palette, palette) }
+        .sheet(item: $panel) { tab in if let session { ReaderPanel(session: session, tab: tab).environment(\.palette, palette.panel) } }
+        .sheet(item: $draft) { MarkEditor(itemID: session?.item.id ?? id, draft: $0).environment(\.palette, palette.panel) }
         .fullScreenCover(item: $image) { ZoomView(url: $0.url) }
         .alert("另一台讀到別的地方", isPresented: .constant(session?.isReady == true && session?.conflict != nil && !jumped), presenting: session?.conflict) { _ in
             Button("跳過去") { jumped = true; session?.resolve(.there) }
@@ -103,6 +106,18 @@ private struct ReaderPage: View {
             Text(here + "\n另一台 " + c.words(chapters: session?.chapters.count ?? 0) + "要跳過去嗎？")
         }
     }
+
+    #if DEBUG && os(visionOS)
+    // 介面測試拉不動視窗：-resize 時，打開 15 秒後縮小、25 秒後放大，看還停不停在原段落
+    private static func resizeTwice() async {
+        guard CommandLine.arguments.contains("-resize"), let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        for (wait, size) in [(15, CGSize(width: 780, height: 640)), (10, CGSize(width: 1400, height: 900))] {
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return }
+            scene.requestGeometryUpdate(.Vision(size: size))
+        }
+    }
+    #endif
 
     // 兩台位置不同時，這台在哪
     private var here: String {
@@ -115,11 +130,16 @@ private struct ReaderPage: View {
     private var note: String {
         var out: [String] = []
         if let n = session?.missingChapters, n > 0 { out.append("有 \(n) 章沒有內文") }
-        if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在手機裡") }
+        if let n = session?.missingImages, n > 0 { out.append("\(n) 張圖不在\(Device.name)裡") }
         return out.joined(separator: " · ")
     }
 
-    private static let top = 60.0, bottom = 58.0
+    // 眼鏡的鍵比較大，視窗四角也比較圓，兩列要高一點、兩端多讓一點
+    #if os(visionOS)
+    private static let top = 82.0, bottom = 76.0, corner = 16.0, footSide = 44.0
+    #else
+    private static let top = 60.0, bottom = 58.0, corner = 0.0, footSide = 22.0
+    #endif
 
     // 內文的畫面大小一直不變，上下兩列蓋在上面；讓出多少空間交給內文自己算，字和留白才會同一刻換好
     private func card(_ edge: Double) -> some View {
@@ -233,6 +253,7 @@ private struct ReaderPage: View {
                 Spacer(minLength: 0)
                 if session != nil, problem == nil { tools }
             }
+            .padding(.horizontal, Self.corner)
             .frame(height: Self.top - 6)
             Stripes(id: id).frame(height: 6)
         }
@@ -259,8 +280,8 @@ private struct ReaderPage: View {
         .floating(touch: true, in: .capsule)
     }
     private func tool(_ name: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect) }
-            .buttonStyle(.plain).accessibilityLabel(name).enlarges(name, icon)
+        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: Device.keySide, height: Device.keySide).contentShape(.rect) }
+            .buttonStyle(.plain).buttonBorderShape(.circle).accessibilityLabel(name).enlarges(name, icon)
     }
     private var inUse: Bool {
         guard let item, playback.isCurrent(item.id) else { return false }
@@ -274,11 +295,11 @@ private struct ReaderPage: View {
     // 全螢幕時右上角那顆：畫得小、按得到的範圍大，盡量落在內文的留白裡
     private var leaveFull: some View {
         Button { toggleFull() } label: {
-            Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.tapeInk).frame(width: 28, height: 28).background(palette.tape, in: .circle).opacity(ReaderLook.leaveOpacity)
-                .frame(width: 44, height: 44, alignment: .topTrailing).contentShape(.rect)
+            Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: Self.corner > 0 ? 17 : 12, weight: .semibold))
+                .foregroundStyle(palette.tapeInk).frame(width: 28 + Self.corner, height: 28 + Self.corner).background(palette.tape, in: .circle).opacity(ReaderLook.leaveOpacity)
+                .frame(width: Device.keySide, height: Device.keySide, alignment: Self.corner > 0 ? .center : .topTrailing).contentShape(.rect)
         }
-        .buttonStyle(.plain).padding(4).frame(maxWidth: .infinity, alignment: .trailing)
+        .buttonStyle(.plain).buttonBorderShape(.circle).padding(4 + Self.corner / 2).frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityLabel("離開全螢幕").enlarges("離開全螢幕", "arrow.down.right.and.arrow.up.left")
     }
 
@@ -295,7 +316,7 @@ private struct ReaderPage: View {
                     Text("\(Int((session.overall * 100).rounded()))%")
                 }
                 .font(.system(size: 12, weight: .medium)).monospacedDigit().lineLimit(1).foregroundStyle(palette.tapeDim)
-                .padding(.horizontal, 22).frame(maxHeight: .infinity) // 讓開螢幕的圓角
+                .padding(.horizontal, Self.footSide).frame(maxHeight: .infinity) // 讓開螢幕的圓角
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -330,7 +351,7 @@ private struct ReaderPage: View {
         }
         .softKey().controlSize(.large)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .foregroundStyle(palette.tapeInk).frame(maxWidth: .infinity).frame(height: Self.bottom)
+        .foregroundStyle(palette.tapeInk).padding(.horizontal, Self.corner).frame(maxWidth: .infinity).frame(height: Self.bottom)
         .overlay(alignment: .top) { if let session, session.isReady, showsSound { ProgressLine(value: session.overall) } }
     }
     private func percent(_ session: ReaderSession) -> some View {
@@ -542,8 +563,8 @@ private struct ReaderProblem: View {
 
     private var title: String {
         switch error {
-        case .notOnDevice: "還沒存到手機"
-        case .noSpace: "手機沒有空間了"
+        case .notOnDevice: "還沒存到\(Device.name)"
+        case .noSpace: "\(Device.name)沒有空間了"
         case .missing: "書櫃裡沒有這一篇了"
         case .stuck: "打不開"
         case .unreadable: "內容讀不出來"
@@ -552,7 +573,7 @@ private struct ReaderProblem: View {
     private var detail: String {
         switch error {
         case .notOnDevice:
-            if full { "手機沒有空間了，存不進來。騰出一些空間再試一次。" }
+            if full { "\(Device.name)沒有空間了，存不進來。騰出一些空間再試一次。" }
             else { switch store.status.link {
             case .unauthorized: SyncStatus.refused + "。"
             case .offline: "現在沒有網路。可以先記下來，連上時自動存好。"
@@ -560,13 +581,13 @@ private struct ReaderProblem: View {
             } }
         case .noSpace: "這一篇存不進來。騰出一些空間再試一次。"
         case .missing: "可能是原始檔被移走了。"
-        case .stuck: "內容還在手機裡，只是這次沒顯示出來。再試一次，還是不行就把 App 關掉重開。"
-        case .unreadable: "手機裡的檔案壞了。有網路的話可以重新抓。"
+        case .stuck: "內容還在\(Device.name)裡，只是這次沒顯示出來。再試一次，還是不行就把 App 關掉重開。"
+        case .unreadable: "\(Device.name)裡的檔案壞了。有網路的話可以重新抓。"
         }
     }
     private var icon: String {
         switch error {
-        case .notOnDevice: "iphone.slash"
+        case .notOnDevice: Device.iconSlash
         case .noSpace: "externaldrive.badge.exclamationmark"
         case .missing: "questionmark.folder"
         case .stuck: "arrow.clockwise.circle"
@@ -602,7 +623,7 @@ private struct ZoomView: View {
                 else { ContentUnavailableView("這張圖打不開", systemImage: "photo") }
             }
             .background(.black)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("關閉", systemImage: "xmark") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("關閉", systemImage: "xmark") { dismiss() }.darkKey() } }
         }
         .preferredColorScheme(.dark)
     }

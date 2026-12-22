@@ -98,10 +98,10 @@ struct MarkEditor: View {
                 failed = draft.failure
                 focus = draft.mark == nil && !failed
             }
-            .alert("沒存到手機", isPresented: $failed) { Button("知道了") {} }
-            message: { Text("請確認手機還有空間，再試一次。") }
+            .alert("沒存到\(Device.name)", isPresented: $failed) { Button("知道了") {} }
+            message: { Text("請確認\(Device.name)還有空間，再試一次。") }
         }
-        .tint(palette.ink)
+        .panelTint(palette.ink)
         .preferredColorScheme(palette.id.isDark ? .dark : .light)
         .interactiveDismissDisabled(text != (draft.mark?.note ?? "")) // 打了字就不能一拉就關，免得整段不見
     }
@@ -154,7 +154,7 @@ struct MarksList: View {
                 .accessibilityHint("跳到畫線的位置")
                 Button { draft = MarkDraft(mark) } label: {
                     // 半高的面板會整個縮成約 0.96 倍，46 點畫出來才有 44 點。空白處也要點得到
-                    Image(systemName: "square.and.pencil").frame(width: 46, height: 46).contentShape(.rect)
+                    Image(systemName: "square.and.pencil").frame(width: max(46, Device.keySide), height: max(46, Device.keySide)).contentShape(.rect)
                 }
                 .foregroundStyle(palette.blue)
                 .accessibilityLabel("編輯備註")
@@ -208,7 +208,7 @@ struct ReaderPanel: View {
                 }
                 .toolbarTitleDisplayMode(.inline)
         }
-        .tint(palette.ink)
+        .panelTint(palette.ink)
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .presentationBackground(palette.card)

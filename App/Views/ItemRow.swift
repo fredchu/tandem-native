@@ -453,17 +453,17 @@ struct EmptyGroup: View {
     @Environment(LibraryStore.self) private var store
     private var why: String {
         switch store.status.link {
-        case .offline: "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。"
+        case .offline: "第一次要連上網路，把書櫃搬進\(Device.name)。之後沒網路也能讀。"
         case .unauthorized: SyncStatus.refused + "。"
         case .serverError: "伺服器現在有問題，等一下再試。"
-        default: "正在把書櫃搬進手機。"
+        default: "正在把書櫃搬進\(Device.name)。"
         }
     }
     var body: some View {
         if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
             Color.clear.overlay(alignment: .topLeading) { // 大字級時比畫面高，從上面開始放、下面切掉
             VStack(alignment: .leading, spacing: 18) {
-                Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
+                Text("正在把書櫃搬進\(Device.name)").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
                 // 灰條的寬度照字數算，一個中文字只算半個寬，所以用數字湊到真的書名那麼長；太長的會停在右邊界
                 ForEach(Array([60, 27, 38, 60, 32, 22].enumerated()), id: \.offset) { _, long in
                     VStack(alignment: .leading, spacing: 4) {
@@ -484,9 +484,9 @@ struct EmptyGroup: View {
             } actions: { Button("再試一次") { Task { await store.refresh() } }.softKey().controlSize(.large) }
         } else if let showAll {
             ContentUnavailableView {
-                Label("這一組還沒有存到手機的", systemImage: "iphone")
+                Label("這一組還沒有存到\(Device.name)的", systemImage: Device.icon)
             } description: {
-                Text("現在只看手機裡的。")
+                Text("現在只看\(Device.name)裡的。")
             } actions: { Button("看全部", action: showAll).softKey().controlSize(.large) }
         } else {
             ContentUnavailableView(title, systemImage: "tray", description: Text(words))

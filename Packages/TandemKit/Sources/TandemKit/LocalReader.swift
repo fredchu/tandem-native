@@ -63,7 +63,13 @@ final class LocalReader: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKS
     config.userContentController.add(self, name: "reader")
     let view = MarkWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
-    #if os(iOS)
+    #if os(visionOS)
+      // 視窗很寬，上下捲動時一行字最寬 760 點；網頁裡提到這台時也叫眼鏡
+      config.userContentController.addUserScript(WKUserScript(
+        source: "window.device='\(Device.name)';document.documentElement.style.setProperty('--widest','760px')",
+        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    #endif
+    #if os(iOS) || os(visionOS)
       // 捲動的是頁面裡的內文卡，外層不捲，邊界由 ReaderStyle 的留白決定。
       view.isOpaque = false
       view.backgroundColor = .clear

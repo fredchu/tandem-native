@@ -275,7 +275,7 @@ struct ArrangeView: View {
 
 extension View {
     // 書櫃的設定與整理屬於外框，深底搭配磁帶字色。
-    func sheetStyle(_ p: Palette) -> some View { tint(p.tapeInk).preferredColorScheme(.dark) }
+    func sheetStyle(_ p: Palette) -> some View { panelTint(p.tapeInk).preferredColorScheme(.dark) }
 }
 
 extension StoragePolicy.Images {
@@ -311,14 +311,14 @@ struct SettingsView: View {
                     Picker("最多用", selection: policy(\.limitBytes)) {
                         ForEach([1, 2, 5, 10, 20], id: \.self) { Text("\($0) GB").tag(Int64($0) * 1_000_000_000) }
                     }
-                } header: { Text("空間") } footer: { Text("文章的文字一定會存，圖片只在 Wi-Fi 下抓。超過上限時，從最久沒打開的圖開始清；按過「存到手機」的不清。") }
-                Section("手機裡") {
+                } header: { Text("空間") } footer: { Text("文章的文字一定會存，圖片只在 Wi-Fi 下抓。超過上限時，從最久沒打開的圖開始清；按過「存到\(Device.name)」的不清。") }
+                Section("\(Device.name)裡") {
                     let auto = store.items.filter(\.autoText)
                     LabeledContent("文章存好了", value: "\(auto.count { $0.text == .complete })／\(auto.count)")
                     LabeledContent("文字占", value: usage.text.formatted(.byteCount(style: .file)))
                     LabeledContent("圖片占", value: usage.images.formatted(.byteCount(style: .file)))
                     if usage.audio > 0 { LabeledContent("聲音占", value: usage.audio.formatted(.byteCount(style: .file))) }
-                    if let free { LabeledContent("手機還剩", value: free.formatted(.byteCount(style: .file))) }
+                    if let free { LabeledContent("\(Device.name)還剩", value: free.formatted(.byteCount(style: .file))) }
                     LabeledContent("上次更新", value: store.status.lastSuccess?.ago ?? "還沒更新過")
                     LabeledContent("還沒送出的進度與畫線", value: "\(store.status.pendingWrites) 筆")
                     if store.status.deadWrites > 0 { LabeledContent("送不出去的", value: "\(store.status.deadWrites) 筆") }
@@ -329,7 +329,7 @@ struct SettingsView: View {
                 }
                 if store.status.unreadableItems > 0 {
                     Section { LabeledContent("這一版打不開的", value: "\(store.status.unreadableItems) 項") }
-                        footer: { Text("先跳過這幾項，其他照常更新。手機裡原本存好的都還在。") }
+                        footer: { Text("先跳過這幾項，其他照常更新。\(Device.name)裡原本存好的都還在。") }
                 }
                 Section { LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") }
             }.listRowBackground(palette.tape2) }

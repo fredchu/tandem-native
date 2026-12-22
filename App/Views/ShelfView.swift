@@ -36,19 +36,19 @@ struct ShelfView: View {
             GroupPager(shelf: shelf, groups: shown) { arranging = true }
                 .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
-                .tapeTitle(title, subtitle: store.items.isEmpty ? "" : [onDeviceOnly ? "只看手機裡的" : "", store.status.trouble].filter { !$0.isEmpty }.joined(separator: " · "), wide: shelf == .books && !settings.bookList)
+                .tapeTitle(title, subtitle: store.items.isEmpty ? "" : [onDeviceOnly ? "只看\(Device.name)裡的" : "", store.status.trouble].filter { !$0.isEmpty }.joined(separator: " · "), wide: shelf == .books && !settings.bookList)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("排序與篩選", systemImage: onDeviceOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
                             Picker("排序", selection: $settings.sort) { ForEach(SortKey.allCases, id: \.self) { Text($0.name) } }
-                            Toggle("只看手機裡的", systemImage: "iphone", isOn: $onDeviceOnly)
+                            Toggle("只看\(Device.name)裡的", systemImage: Device.icon, isOn: $onDeviceOnly)
                             if shelf == .books {
                                 Picker("樣子", selection: $settings.bookList) { Label("封面", systemImage: "square.grid.2x2").tag(false); Label("清單", systemImage: "list.bullet").tag(true) }
                             }
                         }
                         .quietMenu()
                         // iOS 27.2 的工具列只收名字，不收 accessibilityValue，所以狀態寫在名字裡
-                        .accessibilityLabel(onDeviceOnly ? "排序與篩選，只看手機裡的" : "排序與篩選")
+                        .accessibilityLabel(onDeviceOnly ? "排序與篩選，只看\(Device.name)裡的" : "排序與篩選")
                     }
                 }
                 .modifier(OpensFullText())
