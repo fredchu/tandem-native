@@ -1411,3 +1411,26 @@ for(const layout of ['scroll','pages','columns'])test('頁面設定改得到內�
   const book=await read();assert.equal(book.color,'rgb(1, 2, 3)');assert.equal(book.size,'12px')
   await set({});await stay('全部改回來');assert.deepEqual(await read(),base)
 })
+for(const layout of ['pages','columns'])test('翻頁選直接換：點和滑都沒有中間畫面，改回滑動又會動：'+layout,async t=>{
+  const p=await columns(t)
+  const set=async pageAnim=>{await p.evaluate(([layout,pageAnim])=>{const s=look(layout);s.typography.pageAnim=pageAnim;reader.apply(s)},[layout,pageAnim]);await p.waitForTimeout(500)}
+  // 翻一次，每一格記下捲到哪、卡片有沒有在滑
+  const turn=(act,...args)=>p.evaluate(async([act,args])=>{
+    const main=document.querySelector('main'),at=()=>main.scrollTop+main.scrollLeft,from=at(),mid=new Set();let slid=false,going=true
+    const look=()=>{mid.add(at());slid||=!!document.querySelector('.card.next')||main.getAnimations().length>0;if(going)requestAnimationFrame(look)}
+    look();await window[act](...args)
+    await new Promise(done=>setTimeout(done,500));going=false
+    return {from,to:at(),between:[...mid].filter(x=>x!==from&&x!==at()).length,slid}
+  },[act,args])
+  await set(false)
+  for(const [act,...args] of [['tapAt',1200],['swipe',800,500],['tapAt',60]]){
+    const s=await turn(act,...args)
+    assert.notEqual(s.to,s.from,act+' 要翻頁');assert.equal(s.between,0,act);assert.equal(s.slid,false,act)
+  }
+  await p.evaluate(()=>reader.jump(0,{frac:1}));await p.waitForTimeout(300)
+  await p.evaluate(()=>tapAt(1200));await p.waitForTimeout(500)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),1,'章尾要到下一章')
+  await set(true)
+  const s=await turn('tapAt',1200)
+  assert.notEqual(s.to,s.from);assert.ok(s.slid||s.between>0,'改回滑動要會動')
+})

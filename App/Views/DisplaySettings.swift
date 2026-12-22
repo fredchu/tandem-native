@@ -34,6 +34,11 @@ struct DisplaySettings: View {
                     #endif
                 }
                 .disabled(item.imageBook || settings.typography.vertical == "on")
+                Picker("翻頁", selection: $settings.typography.pageAnim) {
+                    Text("滑動").tag(true)
+                    Text("直接換").tag(false)
+                }
+                .disabled(item.imageBook || settings.typography.layout == "scroll" || settings.typography.vertical == "on")
                 Picker("書寫方向", selection: $settings.typography.vertical) {
                     Text("照書本").tag("book")
                     Text("橫排").tag("off")

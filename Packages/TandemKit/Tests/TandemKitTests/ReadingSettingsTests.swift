@@ -10,8 +10,8 @@ import Testing
     let old = Data(#"{"font":"kai","align":"start","layout":"pages","vertical":"off","bilingual":"zh"}"#.utf8)
     var now = try JSONDecoder().decode(ReaderTypography.self, from: old)
     #expect(now.font == "kai" && now.align == "start" && now.layout == "pages" && now.vertical == "off" && now.bilingual == "zh")
-    #expect(now.pad == 22 && now.measure == "normal" && now.spacing == nil && now.indent == "book" && !now.bookStyle)
-    now.pad = 40; now.measure = "wide"; now.spacing = 0; now.indent = "on"; now.bookStyle = true
+    #expect(now.pad == 22 && now.measure == "normal" && now.spacing == nil && now.indent == "book" && !now.bookStyle && now.pageAnim)
+    now.pad = 40; now.measure = "wide"; now.spacing = 0; now.indent = "on"; now.bookStyle = true; now.pageAnim = false
     #expect(try JSONDecoder().decode(ReaderTypography.self, from: JSONEncoder().encode(now)) == now)
   }
 

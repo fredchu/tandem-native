@@ -7,7 +7,8 @@ import {lead,startAt} from './lead'
 export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=>Promise<boolean>,
   loading:()=>boolean,changed:()=>void,flow:(vertical:boolean)=>string,
   settled:(root:HTMLElement)=>Promise<unknown>,speaking:()=>number){
-  const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)')
+  // 系統的減少動態，或使用者選了直接換
+  const reduced=()=>({matches:document.body.dataset.anim==='off'||matchMedia('(prefers-reduced-motion: reduce)').matches})
   const preview=document.createElement('div')
   preview.className='card under'
   preview.setAttribute('aria-hidden','true')

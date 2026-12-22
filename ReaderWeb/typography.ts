@@ -16,6 +16,7 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
     data.indent=options.indent??'book'
     data.spacing=options.spacing==null?'book':'set'
     data.bookstyle=options.bookStyle?'on':'off'
+    data.anim=options.pageAnim===false?'off':'on'
     const style=document.documentElement.style
     style.setProperty('--pad',(options.pad??22)+'px')
     style.setProperty('--pgap',(options.spacing??0)+'em')

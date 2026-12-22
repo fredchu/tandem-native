@@ -187,6 +187,15 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
         for _ in 0 ..< 5 where !(setting("原書樣式").exists && setting("原書樣式").isHittable) { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertEqual(app.steppers["左右留白"].value as? String, "26")
+        XCTAssertFalse(setting("翻頁").isEnabled, "捲動時沒有翻頁")
+        setting("閱讀方式").tap()
+        app.buttons["單欄翻頁"].firstMatch.tap()
+        sleep(1)
+        setting("翻頁").tap()
+        app.buttons["直接換"].firstMatch.tap()
+        sleep(1)
+        XCTAssertTrue(setting("翻頁").label.contains("直接換") || setting("翻頁").value as? String == "直接換")
+        shot("readerTurn")
         for (name, value) in [("一行最長", "短"), ("段落間距", "1.50"), ("首行縮排", "縮兩字"), ("對齊", "左右對齊"), ("原書樣式", "照書本")] {
             XCTAssertTrue(setting(name).label.contains(value) || setting(name).value as? String == value, "\(name)：\(setting(name).label)")
         }

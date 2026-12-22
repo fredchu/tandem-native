@@ -12,6 +12,7 @@ public struct ReaderTypography: Codable, Equatable, Sendable {
   public var spacing: Double?  // 段落間距，幾個字高；沒有就照書本
   public var indent = "book"
   public var bookStyle = false  // 書自己設的整頁留白、底色、字級、行高
+  public var pageAnim = true  // 翻頁滑過去，還是直接換
   public init() {}
 }
 extension ReaderTypography {
@@ -32,6 +33,7 @@ extension ReaderTypography {
     spacing = try box.decodeIfPresent(Double.self, forKey: .spacing)
     try read(.indent, &indent)
     try read(.bookStyle, &bookStyle)
+    try read(.pageAnim, &pageAnim)
   }
 }
 
