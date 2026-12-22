@@ -21,10 +21,28 @@ export function lead(root:HTMLElement,{nodes,ni,off,T}:ReturnType<typeof buildIn
   const img=[...root.querySelectorAll('img')].findIndex(img=>{const box=img.getBoundingClientRect();return box.height&&box.top>=top&&box.top<y-1})
   return {k,img}
 }
+// 雙欄：左欄最上面那個字。欄一直往右長，字越後面越靠右，找第一個不在左欄左邊的
+function leadCols({root,host}:Book,ix:ReturnType<typeof buildIndex>){
+  const left=host.getBoundingClientRect().left+parseFloat(getComputedStyle(host).paddingLeft)-1
+  let lo=0,hi=ix.T.length-1
+  while(lo<hi){
+    const mid=(lo+hi)>>1
+    let k=mid,box:DOMRect|undefined
+    for(;k<hi;k++){box=rangeOf(ix,k,k+1)?.getBoundingClientRect();if(box?.height)break}  // 藏起來的字量不到
+    if(k>=hi||box!.left>=left)hi=mid;else lo=k+1
+  }
+  return lo
+}
+// 雙欄：第 k 個字在不在眼前這一頁
+export function onPage(book:Book,k:number){
+  const box=book.ix&&rangeOf(book.ix,k,k+1)?.getBoundingClientRect(),card=book.host.getBoundingClientRect()
+  return !!box?.height&&box.left>=card.left&&box.right<=card.right
+}
 // 讀到第幾個字。引擎拿這一行正中間去問：單欄翻頁的第一行常是上一段的尾巴，只有幾個字，中間是空的，會答成下一段
 export function topOff(book:Book){
   const clip=book.flow==='page'&&book.ix?.T.length?book.root.style.clipPath:''
   if(clip)return lead(book.root,book.ix!,clip).k
+  if(book.flow==='cols'&&book.ix?.T.length)return leadCols(book,book.ix)
   const {off}=book.topPos()
   if(book.flow!=='y'||!book.ix)return off
   // 上下捲動也會答成下一段：答的字在那一點下面，前一個字才在那一行。這時改記那一行的第一個字。
@@ -47,7 +65,7 @@ export function topOff(book:Book){
 // 那個字不唸（小標題）時引擎會退回前一句，改成下面第一句；中間有對不上原文的句子就從它開始，不跳過
 export function topSound(book:Book,off=topOff(book)){
   const i=book.topCue()
-  if(i<0||!book.ix||!book.aix||(book.flow!=='y'&&book.flow!=='page'))return i
+  if(i<0||!book.ix||!book.aix||book.flow==='vrl')return i
   const box=(k:number)=>rangeOf(book.ix!,k,k+1)?.getBoundingClientRect(),line=box(off),middle=book.topPos().off,asked=box(middle)
   if(!line)return i
   // 問到的字藏起來（中英對照只顯示一種）時量不到大小，不算在那一行

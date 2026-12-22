@@ -55,7 +55,7 @@ private struct ReaderPage: View {
     private var turnsSideways: Bool {
         guard problem == nil else { return false }
         if let now = flow.now { return now != "y" }
-        return settings.typography.layout == "pages" || settings.typography.vertical == "on"
+        return settings.typography.layout != "scroll" || settings.typography.vertical == "on"
     }
     private var atEnd: Bool { session?.isReady == true && (ended && session?.chapter == (session?.chapters.count ?? 0) - 1 || (session?.overall ?? 0) >= 0.995) }
 

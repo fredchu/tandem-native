@@ -3,7 +3,7 @@ import {annotations} from './marks'
 import {Book,getS2T,type Item} from './upstream/src/reader/engine'
 import {listening} from './listen'
 import {missing,sizes} from './api'
-import {lead,startAt,topOff,topSound} from './lead'
+import {lead,onPage,startAt,topOff,topSound} from './lead'
 import {ctxAt,rangeOf} from './upstream/src/reader/textindex'
 const host=document.querySelector('main')!,root=document.querySelector('article')!
 let book:Book, loading=true, lastGood:any=null, previous=0, length=0
@@ -35,7 +35,9 @@ const measurable=()=>host.isConnected&&innerWidth>0&&innerHeight>0&&host.clientW
 function currentPos(){
   if(loading||!measurable())return lastGood
   const {item,ch}=book
-  const {frac}=book,off=topOff(book),ctx=book.ix?ctxAt(book.ix,off):''
+  // 雙欄重排後，原本那個字可能落在這一頁中間。人沒翻頁就還是記它，不然每收放一次就往回退
+  const still=book.flow==='cols'&&Math.abs(host.scrollLeft-quiet[1])<1&&lastGood?.ch===ch&&lastGood.off!=null&&onPage(book,lastGood.off)
+  const {frac}=book,off=still?lastGood.off:topOff(book),ctx=book.ix?ctxAt(book.ix,off):''
   spot=[host.scrollTop,host.scrollLeft]
   const all=overall(frac)
   const p:any={ch,off,ctx,frac,all,at:Date.now()}
@@ -298,8 +300,9 @@ const here=()=>({...lastGood,cue:null})
 function restore(){
   if(layout.pagesUI.busy()){pending=true;return}
   layout.pagesUI.schedule()
-  const p=touched?here():target,led=voice.following()
+  const p=touched?here():target,led=voice.following(),was=book.flow
   applyFlow()
+  if(book.flow!==was)layout.pagesUI.clear()  // 視窗拉寬拉窄，單欄雙欄互換
   if(led&&voice.keep())return
   // 單欄翻頁只有高低變、字沒有重排（開關上下兩列）：這一頁留在原處，只重算下緣。換算成字再找回來，圖會被跳過
   if(touched&&first&&book.flow==='page'&&root.offsetWidth===inner[0]&&root.offsetHeight===inner[1]){
@@ -408,7 +411,11 @@ new ResizeObserver(()=>{
   inner=[w,h]
   regrow()
 }).observe(root)
-host.addEventListener('load',()=>{if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)},true)
+host.addEventListener('load',()=>{
+  // 雙欄的圖晚到會多出或少掉幾欄，內文框大小卻不變，要在這裡重排
+  if(!loading&&book.flow==='cols')return restore()
+  if(!loading&&!(voice.following()&&voice.keep())&&!touched)place(target)
+},true)
 host.addEventListener('click',event=>{
   event.preventDefault()
   if(layout.pagesUI.crossing()){layout.tap(event);return}

@@ -1202,3 +1202,179 @@ test('換版只標唯一吻合的原文，重複和消失的引文不畫',async 
   },item)
   assert.deepEqual(actual,[['甲乙'],['甲乙']])
 })
+// 雙欄（眼鏡）。畫面上看得到的段落：在左欄或右欄，不可以有第三欄或切到一半的字
+async function columns(t,{width=1280,height=720,fontSize=17,at=null,images=false,css=''}={}){
+  const p=await page(t,read('reader.js'),true)
+  await p.setViewportSize({width,height})
+  if(images)await p.route(base+'/api/img/**',async r=>{
+    await new Promise(done=>setTimeout(done,1800))
+    await r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="teal"/></svg>'})
+  })
+  await p.evaluate(async({fontSize,at,images,css})=>{
+    window.fetch=async path=>{
+      const n=Number(path.split('/').pop())
+      const html=Array.from({length:61},(_,i)=>(images&&i%9===4?`<p><img src="/api/img/${n}-${i}.png"></p>`:'')+`<p id="p${i}">章${n}第${i}段，${'清晨的河岸有鳥兒飛過，'.repeat(1+i*7%9)}</p>`).join('')
+      return new Response(JSON.stringify({styles:[],bodyClass:'',inline:css,html}))
+    }
+    window.posts=[]
+    window.webkit={messageHandlers:{reader:{postMessage(m){posts.push(m)}}}}
+    window.look=(layout='columns',topInset=60)=>({theme:'day',fontSize,lineHeight:1.85,topInset,bottomInset:30,typography:{layout}})
+    window.tapAt=x=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:x,clientY:300,bubbles:true}))
+    window.swipe=async(from,to)=>{
+      const main=document.querySelector('main'),send=(type,x)=>{
+        const e=new Event(type,{bubbles:true,cancelable:true}),touch={clientX:x,clientY:300}
+        Object.assign(e,{touches:type==='touchend'?[]:[touch],changedTouches:[touch]})
+        main.dispatchEvent(e)
+      }
+      send('touchstart',from)
+      for(let i=1;i<=5;i++){await new Promise(done=>setTimeout(done,20));send('touchmove',from+(to-from)*i/5)}
+      send('touchend',to)
+    }
+    window.seen=()=>{
+      const main=document.querySelector('main'),box=main.getBoundingClientRect(),style=getComputedStyle(main)
+      const top=box.top+parseFloat(style.paddingTop),bottom=box.bottom-parseFloat(style.paddingBottom),lefts=new Set(),ids=new Set(),bad=[]
+      const range=document.createRange()
+      for(const el of main.querySelectorAll('p[id]')){
+        range.selectNodeContents(el)
+        for(const r of range.getClientRects()){
+          if(r.right<=box.left||r.left>=box.right)continue
+          ids.add(Number(el.id.slice(1)))
+          lefts.add(Math.round(r.left))
+          if(r.left<box.left||r.right>box.right||r.top<top-1||r.bottom>bottom+1)bad.push([el.id,r.left,r.right,r.top,r.bottom].join())
+        }
+      }
+      return {flow:document.body.dataset.flow,lefts:[...lefts].sort((a,b)=>a-b),ids:[...ids].sort((a,b)=>a-b),bad}
+    }
+    const chapters=[0,1].map(i=>({title:'章'+i,chars:3000}))
+    await reader.start({id:'cols',kind:'epub',chapters},[],at,look())
+  },{fontSize,at,images,css})
+  await p.waitForTimeout(400)
+  return p
+}
+const neat=(s,why)=>{
+  assert.equal(s.flow,'cols',why)
+  assert.deepEqual(s.bad,[],why+'：字被切到')
+  assert.ok(s.lefts.length>=1&&s.lefts.length<=2,why+'：看到 '+s.lefts+' 這幾欄')
+}
+for(const [width,height,fontSize,css] of [[1280,720,17,''],[820,600,17,''],[1000,700,30,''],[2200,1100,17,''],[1280,720,20,'.bk{padding:0 30px;margin:0 5%}']])
+test(`雙欄一路翻到章尾，不漏段、不露第三欄：${width}×${height} 字${fontSize}${css&&' 書本自己有留白'}`,async t=>{
+  const p=await columns(t,{width,height,fontSize,css})
+  const all=new Set(),first=await p.evaluate(()=>seen())
+  assert.equal(first.lefts.length,2)
+  let turns=0,last
+  for(;turns<60;turns++){
+    last=await p.evaluate(()=>seen())
+    neat(last,'第 '+turns+' 頁')
+    for(const id of last.ids){assert.ok(!all.size||id<=Math.max(...all)+1,'跳過了段落');all.add(id)}
+    if(await p.evaluate(()=>{const m=document.querySelector('main');return m.scrollLeft>=m.scrollWidth-m.clientWidth-1}))break
+    await p.evaluate(()=>tapAt(innerWidth-60))
+    await p.waitForTimeout(420)
+  }
+  assert.ok(turns>0&&all.size===61,`翻 ${turns} 次，看到 ${all.size} 段`)
+  await p.evaluate(()=>tapAt(innerWidth-60))
+  await p.waitForTimeout(600)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),1,'章尾再翻要到下一章')
+  neat(await p.evaluate(()=>seen()),'下一章')
+  await p.evaluate(()=>tapAt(60))
+  await p.waitForTimeout(600)
+  assert.equal(await p.evaluate(()=>reader.currentPos().ch),0)
+  assert.deepEqual((await p.evaluate(()=>seen())).ids,last.ids,'往回翻要停在上一章最後一頁')
+})
+// 左欄最上面是上一段的短尾巴時，也要記到那個尾巴，不可以記成下一段
+test('雙欄記的位置就是左欄第一個字',async t=>{
+  const p=await columns(t)
+  let tails=0
+  for(let i=0;i<5;i++){
+    const [off,want,tail]=await p.evaluate(()=>{
+      const main=document.querySelector('main'),box=main.getBoundingClientRect(),walk=document.createTreeWalker(main.querySelector('.bk'),NodeFilter.SHOW_TEXT),range=document.createRange()
+      let k=0
+      for(let n;n=walk.nextNode();)for(let j=0;j<n.length;j++){
+        if(!/[\p{L}\p{N}]/u.test(n.data[j]))continue
+        range.setStart(n,j);range.setEnd(n,j+1)
+        if(range.getBoundingClientRect().left>=box.left)return [reader.currentPos().off,k,j>0]
+        k++
+      }
+    })
+    assert.equal(off,want,'第 '+i+' 頁');tails+=tail
+    await p.evaluate(()=>tapAt(1200));await p.waitForTimeout(450)
+  }
+  assert.ok(tails>0,'沒遇到段落尾巴')
+})
+test('雙欄左右滑翻一頁，滑一點點不翻',async t=>{
+  const p=await columns(t),a=await p.evaluate(()=>seen())
+  await p.evaluate(()=>swipe(700,680));await p.waitForTimeout(400)
+  assert.deepEqual(await p.evaluate(()=>seen()),a)
+  await p.evaluate(()=>swipe(800,500));await p.waitForTimeout(400)
+  const b=await p.evaluate(()=>seen())
+  neat(b,'往後');assert.ok(b.ids[0]>=a.ids.at(-1))
+  await p.evaluate(()=>swipe(500,800));await p.waitForTimeout(400)
+  assert.deepEqual(await p.evaluate(()=>seen()),a)
+})
+test('雙欄：拉窄變單欄、拉寬變回來，收放上下列、換閱讀方式、重開，都看得到同一段',async t=>{
+  const p=await columns(t)
+  for(let i=0;i<2;i++){await p.evaluate(()=>tapAt(1200));await p.waitForTimeout(450)}
+  const pos=await p.evaluate(()=>reader.currentPos())
+  const key=await p.evaluate(()=>seen().ids[0])
+  const here=async(why,flow='cols')=>{
+    await p.waitForTimeout(500)
+    const s=await p.evaluate(()=>seen())
+    assert.equal(s.flow,flow,why)
+    if(flow==='cols')neat(s,why)
+    else assert.equal(await p.evaluate(()=>document.querySelectorAll('.card.under.next').length),0)
+    assert.ok(await p.evaluate(off=>{const now=reader.currentPos();return Math.abs(now.off-off)},pos.off)<900,why)
+    assert.ok(s.ids.includes(key),why+'：看不到第 '+key+' 段，現在是 '+s.ids)
+  }
+  for(let i=0;i<4;i++){
+    await p.evaluate(()=>reader.apply(look('columns',0)));await here('收起上列')
+    await p.evaluate(()=>reader.apply(look('columns',60)));await here('放出上列')
+    assert.equal(await p.evaluate(()=>reader.currentPos().off),pos.off,'一直收放不可以往回退')
+  }
+  await p.setViewportSize({width:780,height:720});await here('拉窄','page')
+  await p.setViewportSize({width:1280,height:720});await here('拉寬')
+  await p.evaluate(()=>reader.apply(look('scroll')));await here('改捲動','y')
+  await p.evaluate(()=>reader.apply(look()));await here('改回雙欄')
+  const q=await columns(t,{at:pos})
+  assert.ok((await q.evaluate(()=>seen())).ids.includes(key),'重開')
+})
+test('雙欄：圖晚到，眼前的段落還在、版面不歪',async t=>{
+  const p=await columns(t,{images:true})
+  await p.waitForTimeout(700)
+  for(let i=0;i<2;i++){await p.evaluate(()=>tapAt(1200));await p.waitForTimeout(300)}
+  const first=await p.evaluate(()=>{const {off}=reader.currentPos();return off})
+  await p.waitForFunction(()=>[...document.querySelectorAll('main img')].every(i=>i.naturalWidth),null,{timeout:8000})
+  await p.waitForTimeout(500)
+  neat(await p.evaluate(()=>seen()),'圖到了')
+  const now=await p.evaluate(()=>reader.currentPos().off)
+  t.diagnostic(`圖到之前 ${first}，之後 ${now}`)
+  assert.ok(now<=first&&first-now<900)
+})
+test('雙欄跟讀：唸到下一頁自己翻過去，往前翻走就不搶，按回來才回去',async t=>{
+  const p=await page(t,read('reader.js'))
+  await p.setViewportSize({width:900,height:420})
+  const {items}=await (await fetch(base+'/api/library')).json()
+  const item=await (await fetch(base+'/api/item/'+items.find(i=>i.kind==='epub'&&i.audio).id)).json()
+  await p.evaluate(async item=>{
+    window.posts=[];window.webkit={messageHandlers:{reader:{postMessage(m){posts.push(m)}}}}
+    await reader.start(item,[],null,{theme:'day',fontSize:30,lineHeight:1.85,topInset:60,bottomInset:30,typography:{layout:'columns'}})
+    window.now=()=>{const [r]=CSS.highlights.get('now'),b=r.getBoundingClientRect();return {on:b.right>0&&b.left<innerWidth,left:document.querySelector('main').scrollLeft,ch:reader.currentPos().ch}}
+  },item)
+  await p.waitForTimeout(300)
+  assert.equal(await p.evaluate(()=>document.body.dataset.flow),'cols')
+  let turns=0,before=0,cue=0
+  for(;cue<12&&turns<1;cue++){
+    await p.evaluate(i=>reader.listen(i,true),cue);await p.waitForTimeout(150)
+    const s=await p.evaluate(()=>now())
+    assert.ok(s.on,'第 '+cue+' 句要看得到')
+    if(s.left!==before||s.ch)turns++
+    before=s.left
+  }
+  assert.equal(turns,1,'要翻過頁')
+  const home=await p.evaluate(()=>now())
+  await p.waitForTimeout(500)
+  await p.evaluate(()=>document.querySelector('main').dispatchEvent(new MouseEvent('click',{clientX:60,clientY:200,bubbles:true})))
+  await p.waitForTimeout(700)
+  assert.ok(await p.evaluate(()=>posts.filter(x=>'away'in x).at(-1)?.away),'翻走了要說')
+  assert.equal(await p.evaluate(()=>now().on),false)
+  await p.evaluate(()=>reader.back());await p.waitForTimeout(500)
+  const back=await p.evaluate(()=>now());assert.ok(back.on);assert.equal(back.left,home.left)
+})

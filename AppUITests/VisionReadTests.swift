@@ -110,6 +110,30 @@ nonisolated final class VisionReadTests: XCTestCase {
         app.buttons["返回"].tap()
         XCTAssertTrue(app.buttons["排序與篩選"].waitForExistence(timeout: 5))
     }
+    // 雙欄：兩欄都有字、按右邊會翻頁、選字畫得了線
+    @MainActor func testTwoColumns() {
+        open("books", "港邊的一日", ["-bigText"])
+        app.buttons["顯示設定"].tap()
+        pick("閱讀方式", "雙欄翻頁")
+        app.buttons["完成"].tap()
+        sleep(3)
+        let shown = { self.web.staticTexts.allElementsBoundByIndex.map(\.frame).filter { $0.minX >= self.web.frame.minX && $0.maxX <= self.web.frame.maxX && $0.width > 0 } }
+        let middle = web.frame.midX
+        XCTAssertTrue(shown().contains { $0.maxX < middle } && shown().contains { $0.minX > middle }, "左右兩欄都要有字：\(shown())")
+        select()
+        XCTAssertTrue(named("畫線").waitForExistence(timeout: 5))
+        sleep(3)
+        named("畫線").tap()
+        sleep(3)
+        let before = shown()
+        web.swipeLeft()
+        sleep(4)
+        XCTAssertNotEqual(shown(), before, "往左滑要翻頁")
+        web.swipeRight()
+        sleep(3)
+        XCTAssertEqual(shown(), before, "滑回來要是同一頁")
+        checkMarks()
+    }
     // 只看畫面：淺色主題的內文、面板、備註、全螢幕
     @MainActor func testLightLooks() {
         open("books", "港邊的一日")

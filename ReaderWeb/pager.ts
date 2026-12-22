@@ -335,7 +335,7 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
   host.addEventListener('touchstart',e=>{
     finish?.()
     const t=e.touches[0],time=performance.now()
-    start=current()?.flow==='page'&&(!loading()||crossing)&&e.touches.length===1&&t.clientX>24&&getSelection()?.isCollapsed
+    start=['page','cols'].includes(current()?.flow)&&(!loading()||crossing)&&e.touches.length===1&&t.clientX>24&&getSelection()?.isCollapsed
       ?{x:t.clientX,y:t.clientY,time,last:t.clientX,when:time,v:0,dragged:false}:undefined
     if(!start&&direction)settle(false)
   },{passive:true})
@@ -356,12 +356,13 @@ export function pager(host:HTMLElement,current:()=>Book,jump:(n:number,pos:any)=
       s.last=x;s.when=now
     }
     const d=dx===0&&direction?direction:dx<0?1:-1
-    if(!crossing&&!reduced().matches&&begin(d))move(dx)
+    const slides=current().flow==='page'&&!reduced().matches  // 雙欄不跟著手指，放手才翻
+    if(!crossing&&slides&&begin(d))move(dx)
     if(!release)return
     const fast=now-s.when<100&&-d*s.v>.5&&Math.abs(dx)>=16
     const commit=Math.abs(dx)>=(direction?width:host.clientWidth)*.25||fast
     if(direction)settle(commit)
-    else if((crossing||reduced().matches)&&commit)turn(d)
+    else if((crossing||!slides)&&(slides?commit:Math.abs(dx)>=45||fast))turn(d)
   }
   host.addEventListener('touchmove',e=>drag(e.touches[0],false),{passive:true})
   host.addEventListener('touchend',e=>{

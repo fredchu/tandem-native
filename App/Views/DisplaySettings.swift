@@ -34,6 +34,9 @@ struct DisplaySettings: View {
                 Picker("閱讀方式", selection: $settings.typography.layout) {
                     Text("捲動").tag("scroll")
                     Text("單欄翻頁").tag("pages")
+                    #if os(visionOS)
+                    Text("雙欄翻頁").tag("columns") // 視窗太窄時自動變單欄
+                    #endif
                 }
                 .disabled(item.imageBook || settings.typography.vertical == "on")
                 Picker("書寫方向", selection: $settings.typography.vertical) {

@@ -6,18 +6,20 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
   openAt:(n:number,pos:any)=>Promise<boolean>, loading:()=>boolean,changed:()=>void,
   settled:(root:HTMLElement)=>Promise<unknown>,speaking:()=>number){
   const data=document.body.dataset
-  let pages=false, sequence=0
+  let pages=false, columns=false, sequence=0
   function apply(options:any={}){
     data.font=options.font??'sans'
     data.align=options.align??'book'
     data.vertical=options.vertical??'book'
     data.bi=options.bilingual??'both'
-    pages=options.layout==='pages'
+    columns=options.layout==='columns'
+    pages=columns||options.layout==='pages'  // 寬度不夠放兩欄時改單欄
     return JSON.stringify(Object.entries(options).sort()) // App 每次送來的欄位順序不一定一樣
   }
   function flow(vertical:boolean){
     if(data.vertical==='on'||(data.vertical!=='off'&&vertical))return 'vrl'
-    return pages&&!current().item.imageBook?'page':'y'
+    if(!pages||current().item.imageBook)return 'y'
+    return columns&&host.clientWidth>=820?'cols':'page'
   }
   async function convert(on:boolean){
     const book=current(), mine=++sequence
