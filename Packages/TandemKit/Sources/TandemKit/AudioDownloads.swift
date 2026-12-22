@@ -200,7 +200,7 @@ extension LibraryStore {
     if task != nil, trouble == .cancelled { return prepareDownload(id) }
     let text: String
     if Self.outOfSpace(error) {
-      text = "手機空間不夠，請騰出空間再試。"
+      text = "\(Device.name)空間不夠，請騰出空間再試。"
     } else if trouble == .identity {
       text = "目前沒有權限下載音檔。"
       judgeSingle(.identity)

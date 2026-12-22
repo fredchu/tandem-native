@@ -236,7 +236,7 @@ struct NowPlaying: View {
             Spacer(minLength: 12)
             Menu {
                 Button("看全文", systemImage: "doc.text") { playback.fullText = item.id; dismiss() }
-                if !item.pinned { Button("存到手機", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true) } }
+                if !item.pinned { Button("存到\(Device.name)", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true) } }
                 AudioChoices(item: item)
             } label: {
                 Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).frame(width: 44, height: 44).contentShape(.circle)
@@ -533,7 +533,7 @@ struct AudioChoices: View {
         } else if store.downloadFailures[item.id] != nil {
             Button("再存一次音檔", systemImage: "arrow.clockwise") { store.startDownload(item.id) }
         } else if item.pinned {
-            Button("存音檔到手機", systemImage: "arrow.down.to.line") { store.startDownload(item.id) }
+            Button("存音檔到\(Device.name)", systemImage: "arrow.down.to.line") { store.startDownload(item.id) }
         }
     }
 }
@@ -551,9 +551,9 @@ struct RowPlay: View {
                 // iPhone 的圓形 ProgressView 只會轉圈，看不出進度；Gauge 才是系統的進度環
                 Gauge(value: done) {} currentValueLabel: { Image(systemName: "stop.fill") }
                     .gaugeStyle(.accessoryCircularCapacity).scaleEffect(0.48)
-                    .frame(width: 44, height: 44).contentShape(.rect)
+                    .frame(width: Device.keySide, height: Device.keySide).contentShape(.rect)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.borderless).buttonBorderShape(.circle)
             .tint(palette.tapeInk)
             .accessibilityLabel("正在存 \(item.title) 的音檔，按一下取消").accessibilityValue("\(Int(done * 100))%")
             .accessibilityIdentifier("row.download")
@@ -561,10 +561,10 @@ struct RowPlay: View {
             let mine = playback.isCurrent(item.id)
             Button { mine ? playback.toggle() : playback.play(item) } label: {
                 Image(systemName: mine && playback.isPlaying ? "pause.fill" : "play.fill")
-                    .contentTransition(.symbolEffect(.replace)).frame(width: 44, height: 44).contentShape(.rect)
+                    .contentTransition(.symbolEffect(.replace)).frame(width: Device.keySide, height: Device.keySide).contentShape(.rect)
             }
             .accessibilityLabel(mine && playback.isPlaying ? "暫停 \(item.title)" : "播放 \(item.title)")
-            .buttonStyle(.borderless)
+            .buttonStyle(.borderless).buttonBorderShape(.circle)
             .tint(palette.tapeInk)
             .accessibilityIdentifier("row.play")
         }

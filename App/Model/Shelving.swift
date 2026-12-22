@@ -172,5 +172,5 @@ extension LibraryItem {
         [title, author.isEmpty ? nil : author, progressWords, conflictWords, mark?.label].compactMap(\.self).joined(separator: "，")
     }
     // 文章文字本來就永遠留著，按下去只是改成「空間不夠時可以清」
-    var keepLabel: String { pinned ? "不用一直留著" : "存到手機" }
+    var keepLabel: String { pinned ? "不用一直留著" : "存到\(Device.name)" }
 }

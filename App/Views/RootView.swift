@@ -11,7 +11,24 @@ struct RootView: View {
     // 「正在聽」開著沒有，一定要放在這裡。放進 Playback 的話，打開的瞬間整個 TabView 會重畫，
     // 系統就找不到迷你播放器，變成從畫面正中間放大（iOS 26.3 實測）
     @State private var opened: Playback.Origin?
-    @State private var tab = RootTab.home
+    @State private var tab = Self.first
+
+    // 拍照用：-tab articles|books|listen|search，打開就在那一頁
+    private static var first: RootTab {
+        #if DEBUG
+        let words = CommandLine.arguments
+        if let i = words.firstIndex(of: "-tab"), words.indices.contains(i + 1) {
+            switch words[i + 1] {
+            case "articles": return .articles
+            case "books": return .books
+            case "listen": return .listen
+            case "search": return .search
+            default: break
+            }
+        }
+        #endif
+        return .home
+    }
 
     #if DEBUG
     @State private var testAlert = CommandLine.arguments.contains("-testAlert")

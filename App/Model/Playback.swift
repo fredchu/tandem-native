@@ -150,10 +150,10 @@ final class Playback {
         case .missing: "這一篇沒有聲音"
         case .stuck: "打不開"
         case .unreadable: "音檔壞了，放不出來"
-        case .noSpace: "手機沒有空間了，聲音放不出來"
+        case .noSpace: "\(Device.name)沒有空間了，聲音放不出來"
         case .notOnDevice:
             switch link {
-            case .offline: "沒有網路，聲音也沒存在手機裡"
+            case .offline: "沒有網路，聲音也沒存在\(Device.name)裡"
             case .unauthorized: SyncStatus.refused
             default: "現在抓不到聲音"
             }
@@ -165,9 +165,9 @@ final class Playback {
         case (.missing, _): "這一篇沒有聲音"
         case (.stuck, _): "打不開"
         case (.unreadable, _): "音檔壞了"
-        case (.noSpace, _): "手機沒有空間了"
+        case (.noSpace, _): "\(Device.name)沒有空間了"
         case (.notOnDevice, .offline): "沒網路，聲音沒存"
-        case (.notOnDevice, .unauthorized): "伺服器不認得這支手機"
+        case (.notOnDevice, .unauthorized): "伺服器不認得\(Device.this("支"))"
         case (.notOnDevice, _): "現在抓不到聲音"
         }
     }

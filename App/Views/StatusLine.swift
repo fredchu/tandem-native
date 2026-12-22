@@ -43,10 +43,10 @@ enum Space {
 extension SyncStatus {
     func line(_ items: [LibraryItem], free: Int64? = nil) -> String {
         // 連不上時本來就存不進新文章，先說連不上
-        if let free, free < Space.tight, trouble.isEmpty { return "手機空間快滿了，只剩 \(free.formatted(.byteCount(style: .file)))。新的文章可能存不進來" }
+        if let free, free < Space.tight, trouble.isEmpty { return "\(Device.name)空間快滿了，只剩 \(free.formatted(.byteCount(style: .file)))。新的文章可能存不進來" }
         if case .texts = phase {
             let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
-            if done * 10 < auto.count * 9 { return "正在把書櫃搬進手機 \(done)／\(auto.count)" }
+            if done * 10 < auto.count * 9 { return "正在把書櫃搬進\(Device.name)\(done)／\(auto.count)" }
         }
         return trouble
     }
@@ -63,7 +63,7 @@ extension SyncStatus {
     }
 }
 
-extension SyncStatus { static let refused = "伺服器不認得這支手機，請確認 Tailscale 有打開" }
+extension SyncStatus { static let refused = "伺服器不認得\(Device.this("支"))，請確認 Tailscale 有打開" }
 
 extension Date {
     // 系統寫成「1小時前」，數字和中文之間補空格

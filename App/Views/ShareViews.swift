@@ -22,7 +22,7 @@ extension ArticleShare {
 }
 
 extension ShareTrouble {
-    static let locked = "這台手機現在只能看，不能建立、修改或停止分享。要改請到網頁版。"
+    static let locked = "\(Device.this())現在只能看，不能建立、修改或停止分享。要改請到網頁版。"
     // 只是問現在的狀態，沒問到
     @MainActor func unknown(shared: Bool) -> String {
         switch self {
@@ -177,7 +177,7 @@ struct ShareSheet: View {
     }
     @ViewBuilder private var unsent: some View {
         let n = store.unsentMarks(itemID)
-        if n > 0 { Text("這台手機還有 \(n) 條畫線或備註的修改沒送出，送出之前對方看不到。").foregroundStyle(palette.ink2) }
+        if n > 0 { Text("\(Device.this())還有\(n) 條畫線或備註的修改沒送出，送出之前對方看不到。").foregroundStyle(palette.ink2) }
     }
 
     private func change(_ share: ArticleShare, marks: Bool, notes: Bool) {
