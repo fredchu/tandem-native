@@ -183,6 +183,49 @@ nonisolated final class VisionCheckTests: XCTestCase {
         XCTAssertTrue(app.buttons["group.all"].waitForExistence(timeout: 5))
     }
 
+    // 捲上去停住，給外面拍。確認真的有捲
+    @MainActor private func scrollAndHold(_ step: String) {
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'TND-' OR label CONTAINS '，佚名'")) // 封面不念編號，念作者
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 20), step)
+        sleep(1)
+        let before = rows.firstMatch.label, y = rows.firstMatch.frame.minY
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)))
+        sleep(7)
+        let same = rows.firstMatch.label == before
+        print("CHECK|\(step)|第一列 \(y) → \(same ? "\(rows.firstMatch.frame.minY)" : "換了一列")")
+        XCTAssertTrue(!same || rows.firstMatch.frame.minY < y - 20, "\(step) 沒捲動")
+    }
+    // 播放席沒拍的：深色的「聽」
+    @MainActor func testListenScrolled() {
+        continueAfterFailure = false
+        let app = self.app
+        app.launchArguments = ["-demo", "-fresh", "-tab", "listen", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        scrollAndHold("深色 listen")
+    }
+    // 播放席沒拍的：淺色主題，每一頁都捲
+    @MainActor func testLightScrolled() {
+        continueAfterFailure = false
+        let app = self.app
+        let language = ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        launch(["-tab", "articles"]) // 示範資料的文章沒有內文，換主題要用示範站的
+        enter("清晨散步")
+        app.buttons["顯示設定"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '外觀'")).firstMatch.tap()
+        sleep(1)
+        app.buttons["牛皮紙"].firstMatch.tap()
+        app.buttons["完成"].tap()
+        sleep(1)
+        app.terminate()
+        for tab in ["articles", "books", "listen", "home"] {
+            app.launchArguments = ["-demo", "-keep", "-tab", tab] + language
+            app.launch()
+            scrollAndHold("淺色 \(tab)")
+            app.terminate()
+        }
+    }
+
     // 同步完改連沒人在聽的埠：存過的打得開；沒存的講清楚，而且寫眼鏡
     @MainActor func testOffline() {
         launch(["-tab", "articles"])
