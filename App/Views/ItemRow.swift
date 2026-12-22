@@ -95,16 +95,17 @@ struct ItemLink: View {
 
 // 三張清單（文章、在讀、搜尋）共用的疏密
 extension View {
-    func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0) }
+    func tapeList() -> some View { listStyle(.plain).listSectionSpacing(0).environment(\.defaultMinListHeaderHeight, 0).lowRows() }
     func tapeRow() -> some View { modifier(TapeRow()) }
     func tapeHeader(leading: Double = 0) -> some View { listRowInsets(EdgeInsets(top: 10, leading: 16 + leading, bottom: 2, trailing: 16)) }
-    func tapeTitle(_ title: String, subtitle: String = "") -> some View { modifier(TapeTitle(title: title, subtitle: subtitle)) }
+    func tapeTitle(_ title: String, subtitle: String = "", wide: Bool = false) -> some View { modifier(TapeTitle(title: title, subtitle: subtitle, wide: wide)) }
 }
 
-// 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線
+// 橫向時系統的大標題比內容更靠左，補到跟清單、分組列同一條線。眼鏡的清單置中，標題也照這樣移
 private struct TapeTitle: ViewModifier {
-    let title: String, subtitle: String
-    @State private var safe = 0.0
+    let title: String, subtitle: String, wide: Bool
+    @State private var room = CGSize.zero // 寬度，和左邊要讓開多少
+    private var safe: Double { room.height + (room.width > 0 ? Column.side(room.width, wide: wide) : 0) }
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
@@ -129,7 +130,7 @@ private struct TapeTitle: ViewModifier {
                     #endif
                 }
             }
-            .onGeometryChange(for: Double.self) { $0.safeAreaInsets.leading } action: { safe = $0 }
+            .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.width, height: $0.safeAreaInsets.leading) } action: { room = $0 }
             .overlay(alignment: .bottom) { UndoBar() }
     }
 }
@@ -172,14 +173,14 @@ private struct UndoBar: View {
     }
 
     @ViewBuilder private func parts(_ offer: UndoOffer) -> some View {
-        Text(words(offer)).padding(.horizontal, 12).frame(minHeight: 44)
+        Text(words(offer)).padding(.horizontal, 12).frame(minHeight: Device.keySide)
         HStack(spacing: 0) {
             Button { store.undoMark() } label: {
                 Label("復原", systemImage: "arrow.uturn.backward").foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
+                    .padding(.horizontal, 12).frame(minHeight: Device.keySide).contentShape(.rect)
             }
             if Self.speaks {
-                Button { store.endUndo() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }
+                Button { store.endUndo() } label: { Image(systemName: "xmark").frame(width: Device.keySide, height: Device.keySide).contentShape(.rect) }
                     .accessibilityLabel("不用復原")
             }
         }
@@ -255,15 +256,15 @@ struct ItemList: View {
         ScrollViewReader { proxy in
             List {
                 ForEach(group.sections) { section in
-                    Section {
+                    TapeSection {
                         ForEach(section.items) { item in
                             ItemLink(item: item, showsSource: group.id == ItemGroup.all)
                                 .contextMenu { ItemMenu(item: item) }
                                 .tracked(item.id, visible, margin: 7)
                                 .tapeRow() // 要放最外層，裡面的列底色才傳得到清單
                         }
-                    } header: {
-                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader(leading: insets.leading) // 區標題不吃清單的左右邊界
+                    } title: {
+                        Text(section.title).font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).tapeHeader(leading: TapeTitleRow.isRow ? 0 : insets.leading) // 區標題不吃清單的左右邊界；眼鏡上它是一般的列，會吃
                     }
                 }
             }
@@ -452,17 +453,17 @@ struct EmptyGroup: View {
     @Environment(LibraryStore.self) private var store
     private var why: String {
         switch store.status.link {
-        case .offline: "第一次要連上網路，把書櫃搬進手機。之後沒網路也能讀。"
+        case .offline: "第一次要連上網路，把書櫃搬進\(Device.name)。之後沒網路也能讀。"
         case .unauthorized: SyncStatus.refused + "。"
         case .serverError: "伺服器現在有問題，等一下再試。"
-        default: "正在把書櫃搬進手機。"
+        default: "正在把書櫃搬進\(Device.name)。"
         }
     }
     var body: some View {
         if !store.isLoaded || (store.items.isEmpty && store.status.phase == .library) {
             Color.clear.overlay(alignment: .topLeading) { // 大字級時比畫面高，從上面開始放、下面切掉
             VStack(alignment: .leading, spacing: 18) {
-                Text("正在把書櫃搬進手機").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
+                Text("正在把書櫃搬進\(Device.name)").font(.subheadline.weight(.bold)).foregroundStyle(palette.tapeInk).fixedSize(horizontal: false, vertical: true)
                 // 灰條的寬度照字數算，一個中文字只算半個寬，所以用數字湊到真的書名那麼長；太長的會停在右邊界
                 ForEach(Array([60, 27, 38, 60, 32, 22].enumerated()), id: \.offset) { _, long in
                     VStack(alignment: .leading, spacing: 4) {
@@ -483,9 +484,9 @@ struct EmptyGroup: View {
             } actions: { Button("再試一次") { Task { await store.refresh() } }.softKey().controlSize(.large) }
         } else if let showAll {
             ContentUnavailableView {
-                Label("這一組還沒有存到手機的", systemImage: "iphone")
+                Label("這一組還沒有存到\(Device.name)的", systemImage: Device.icon)
             } description: {
-                Text("現在只看手機裡的。")
+                Text("現在只看\(Device.name)裡的。")
             } actions: { Button("看全部", action: showAll).softKey().controlSize(.large) }
         } else {
             ContentUnavailableView(title, systemImage: "tray", description: Text(words))

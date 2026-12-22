@@ -56,7 +56,7 @@ struct DisplaySettings: View {
             .listRowBackground(palette.field)
         }
         .foregroundStyle(palette.ink)
-        .alert("設定沒存到手機", isPresented: $failed) { Button("知道了") {} }
+        .alert("設定沒存到\(Device.name)", isPresented: $failed) { Button("知道了") {} }
     }
 }
 

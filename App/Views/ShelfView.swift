@@ -36,18 +36,19 @@ struct ShelfView: View {
             GroupPager(shelf: shelf, groups: shown) { arranging = true }
                 .environment(\.showAll, onDeviceOnly ? { onDeviceOnly = false } : nil)
                 .background(palette.tape.ignoresSafeArea())
-                .tapeTitle(title, subtitle: store.items.isEmpty ? "" : [onDeviceOnly ? "只看手機裡的" : "", store.status.trouble].filter { !$0.isEmpty }.joined(separator: " · "))
+                .tapeTitle(title, subtitle: store.items.isEmpty ? "" : [onDeviceOnly ? "只看\(Device.name)裡的" : "", store.status.trouble].filter { !$0.isEmpty }.joined(separator: " · "), wide: shelf == .books && !settings.bookList)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("排序與篩選", systemImage: onDeviceOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
                             Picker("排序", selection: $settings.sort) { ForEach(SortKey.allCases, id: \.self) { Text($0.name) } }
-                            Toggle("只看手機裡的", systemImage: "iphone", isOn: $onDeviceOnly)
+                            Toggle("只看\(Device.name)裡的", systemImage: Device.icon, isOn: $onDeviceOnly)
                             if shelf == .books {
                                 Picker("樣子", selection: $settings.bookList) { Label("封面", systemImage: "square.grid.2x2").tag(false); Label("清單", systemImage: "list.bullet").tag(true) }
                             }
                         }
+                        .quietMenu()
                         // iOS 27.2 的工具列只收名字，不收 accessibilityValue，所以狀態寫在名字裡
-                        .accessibilityLabel(onDeviceOnly ? "排序與篩選，只看手機裡的" : "排序與篩選")
+                        .accessibilityLabel(onDeviceOnly ? "排序與篩選，只看\(Device.name)裡的" : "排序與篩選")
                     }
                 }
                 .modifier(OpensFullText())
@@ -84,20 +85,26 @@ struct GroupPager: View {
     @State private var turning: Task<Void, Never>? // 正在轉向：位置還沒對好，這時的頁碼不算
 
     private var ids: [String] { groups.map(\.id) }
+    private var wide: Bool { shelf == .books && !settings.bookList } // 封面牆
     private var reduceMotion: Bool {
+        #if os(visionOS)
+        return true // 眼鏡用點的換組，不左右滑；整面內容橫移也容易暈
+        #else
         #if DEBUG
         if CommandLine.arguments.contains("-reduceMotion") { return true }
         #endif
         return systemReduceMotion
+        #endif
     }
 
     var body: some View {
         GeometryReader { geo in
-            let insets = geo.safeAreaInsets // 內容鋪滿整個螢幕，瀏海與圓角由清單自己讓開
+            let safe = geo.safeAreaInsets, side = Column.side(geo.size.width, wide: wide)
+            let insets = EdgeInsets(top: safe.top, leading: safe.leading + side, bottom: safe.bottom, trailing: safe.trailing + side) // 內容鋪滿整個螢幕，瀏海與圓角由清單自己讓開
             if reduceMotion { fading(insets) } else { sliding(insets) }
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            if groups.count > 1 { GroupStrip(groups: groups, selected: selected, pager: pager, pick: pick, arrange: arrange) }
+            if groups.count > 1 { GroupStrip(groups: groups, selected: selected, pager: pager, wide: wide, pick: pick, arrange: arrange) }
         }
         .sensoryFeedback(.selection, trigger: pager.changes)
         .onChange(of: pager.changes) { if let id = pager.settled { settings.setGroup(id, shelf) } }
@@ -210,6 +217,7 @@ struct GroupStrip: View {
     let groups: [ItemGroup]
     let selected: String
     let pager: PagerState
+    var wide = false
     let pick: (String) -> Void
     let arrange: () -> Void
     @Environment(\.palette) private var palette
@@ -218,6 +226,7 @@ struct GroupStrip: View {
     @State private var viewport = 0.0
     @State private var more = false
     @State private var whole = 0.0
+    private var side: Double { Column.side(whole, wide: wide) }
     @State private var button = 48.0 // 「整理」多寬，字級大時會變寬
     // 裝不下時把每組撐開一點，讓邊緣切在某一組的字上，一看就知道右邊還有
     // 字寬直接算，不等畫出來再量：量一次就要整個畫面重排一次，開 App 時特別慢
@@ -225,15 +234,15 @@ struct GroupStrip: View {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
         let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize, weight: .semibold)
         let words = groups.map { Double(ceil(($0.title as NSString).size(withAttributes: [.font: font]).width)) }
-        let stretch = Indicator.stretch(words: words, room: whole - 32 - button)
-        return words.map { max($0 + 28 + stretch, 44) }
+        let stretch = Indicator.stretch(words: words, room: whole - 32 - 2 * side - button)
+        return words.map { max($0 + 28 + stretch, Device.keySide) }
     }
     @AccessibilityFocusState private var focus: String?
 
     var body: some View {
         let widths = widths
         var x = 0.0
-        let frames = widths.map { w in defer { x += w + 2 }; return CGRect(x: x, y: 0, width: w, height: 44) }
+        let frames = widths.map { w in defer { x += w + 2 }; return CGRect(x: x, y: 0, width: w, height: Device.keySide) }
         let content = x - 2 + 8
         let pill = Indicator.frame(progress: pager.progress, frames: frames)
         HStack(spacing: 0) {
@@ -265,12 +274,12 @@ struct GroupStrip: View {
             Button("整理", systemImage: "slider.horizontal.3", action: arrange)
                 .labelStyle(.iconOnly).font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1) // 再大會跟左邊的字黏在一起，省下的寬度留給組名
-                .frame(minWidth: 44, minHeight: 44).contentShape(.capsule).buttonStyle(.plain).padding(.trailing, 4)
+                .frame(minWidth: Device.keySide, minHeight: Device.keySide).contentShape(.capsule).buttonStyle(.plain).buttonBorderShape(.capsule).padding(.trailing, 4)
                 .onGeometryChange(for: Double.self) { $0.size.width } action: { button = $0 }
         }
         .clipShape(.capsule)
         .floating(palette.tape.opacity(0.55), in: .capsule)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 16 + side)
         .padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { whole = $0 }
@@ -286,9 +295,9 @@ struct GroupStrip: View {
                 Button { pick(g.id) } label: {
                     Text(g.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(color)
                         .fixedSize()
-                        .frame(width: widths[i]).frame(minHeight: 44).contentShape(.capsule)
+                        .frame(width: widths[i]).frame(minHeight: Device.keySide).contentShape(.capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).buttonBorderShape(.capsule)
                 .accessibilityLabel("\(g.title)，第 \(i + 1) 組，共 \(groups.count) 組，\(g.count) 篇")
                 .accessibilityAdjustableAction { way in
                     guard let next = Indicator.step(from: g.id, by: way == .increment ? 1 : -1, in: groups.map(\.id)) else { return }

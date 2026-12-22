@@ -1,4 +1,5 @@
 import SwiftUI
+import TandemKit
 
 // 每本書的色條順序照指紋輪轉，跟網頁版 catno.ts 同一條規則
 enum CatNo {
@@ -34,11 +35,11 @@ enum StateMarkKind: CaseIterable {
         case .paused: "暫停"
         case .backgroundPaused: "背景暫停"
         case .preparing: "準備中"
-        case .saving: "正在存到手機"
-        case .saved: "已存手機"
+        case .saving: "正在存到\(Device.name)"
+        case .saved: "已存\(Device.name)"
         case .noNetwork: "沒有網路"
         case .error: "讀不到"
-        case .idle: "還沒存到手機"
+        case .idle: "還沒存到\(Device.name)"
         }
     }
 }
