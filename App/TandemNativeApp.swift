@@ -41,8 +41,19 @@ struct TandemNativeApp: App {
                 .background(AppearanceReader(appearance: appearance))
                 .environment(\.locale, Locale(identifier: "zh_TW"))
                 .task { store.start() }
+                #if os(visionOS)
+                .frame(minWidth: 760, minHeight: 600)
+                #endif
         }
-        .onChange(of: phase) { _, new in
+        #if os(visionOS)
+        .defaultSize(width: 1100, height: 820)
+        .windowResizability(.contentMinSize)
+        #endif
+        .onChange(of: phase) { old, new in
+            #if os(visionOS)
+            // 按旋鈕回主畫面只到 inactive，不進背景（26.2 模擬器實測）；旁邊開著別的 App 時仍是 active
+            if old == .active || new == .active { store.playback.setAway(new != .active) }
+            #endif
             if new == .active { Task { await store.refresh() } } else { settings.persistAnchors() }
             if new == .background { Self.askForWakeUp() }
         }

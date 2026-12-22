@@ -39,7 +39,7 @@ extension LibraryStore {
 
   func transferSession() -> URLSession {
     if let session = audioJobs.session { return session }
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     let config = URLSessionConfiguration.background(withIdentifier: audioIdentifier)
     config.sessionSendsLaunchEvents = true
     config.isDiscretionary = false

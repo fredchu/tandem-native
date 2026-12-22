@@ -398,6 +398,52 @@ import Testing
     #expect(p.phase == .paused && fake.control == .paused)
   }
 
+  // ---------- 眼鏡：視窗不在眼前 ----------
+  @Test func awayPausesInPlaceAndStaysPaused() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.run(4)
+    p.setAway(true)
+    #expect(p.phase == .paused && fake.control == .paused && p.elapsed == 4 && at(s)?.sec == 4)
+    p.toggle()  // 不在的時候，耳機或控制中心按播放也不可以出聲
+    p.play("a", at: 20)
+    #expect(p.phase == .paused && fake.control == .paused && p.elapsed == 4)
+    p.setAway(false)
+    #expect(p.phase == .paused && fake.control == .paused)
+    p.toggle()
+    await wait { p.phase == .playing }
+    #expect(p.elapsed == 4)
+  }
+  @Test func awayWhileInterruptedDoesNotResume() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    p.interruptionBegan()
+    p.setAway(true)
+    p.setAway(false)
+    p.interruptionEnded(shouldResume: true)
+    #expect(p.phase == .paused && fake.control == .paused)
+  }
+  @Test func awayBeforeTheSoundOpensStaysQuiet() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    #expect(p.phase == .preparing)
+    p.setAway(true)
+    await wait("檔案開好了") { !fake.seeks.isEmpty }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(p.phase == .paused && fake.control == .paused)
+  }
+  @Test func awayWhileWaitingForNetworkDoesNotPlayLater() async {
+    let s = await store(), p = s.playback
+    s.patience = .milliseconds(300)
+    fake.stuck = true
+    p.play("a")
+    await wait { p.phase == .failed(.notOnDevice) && fake.control == .waitingToPlayAtSpecifiedRate }
+    p.setAway(true)
+    #expect(fake.control == .paused && p.phase == .paused)
+  }
+
   // ---------- 睡眠定時 ----------
   @Test func sleepFadesThenPauses() async {
     let s = await store(), p = s.playback
