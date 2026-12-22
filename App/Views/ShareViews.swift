@@ -13,7 +13,7 @@ struct PresentsShare: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.openShare) { asked = Asked(id: $0) }
-            .sheet(item: $asked) { ShareSheet(itemID: $0.id).environment(\.palette, palette) }
+            .sheet(item: $asked) { ShareSheet(itemID: $0.id).environment(\.palette, palette.panel) }
     }
 }
 
@@ -101,7 +101,7 @@ struct ShareSheet: View {
             .toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
         }
-        .tint(palette.ink)
+        .panelTint(palette.ink)
         .presentationDetents([.medium, .large])
         .presentationBackground(palette.card)
         .preferredColorScheme(palette.id.isDark ? .dark : .light)

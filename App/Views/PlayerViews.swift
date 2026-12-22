@@ -206,7 +206,7 @@ struct NowPlaying: View {
             .frame(maxWidth: .infinity)
             .background(palette.tape.ignoresSafeArea())
             .accessibilityAction(.escape) { dismiss() }
-            .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette) }
+            .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette.panel) }
             .modifier(AsksSoundConflict(where: !showsChapters, always: true))
             // 暫停時畫面不會自己重畫，要有人每分鐘叫一次
             .task(id: playback.sleep) {
@@ -546,7 +546,7 @@ private struct ChapterList: View {
             .navigationTitle("章節").toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
         }
-        .tint(palette.tapeInk)
+        .panelTint(palette.tapeInk)
         .presentationDetents([.medium, .large])
     }
     private var state: StateMarkKind {

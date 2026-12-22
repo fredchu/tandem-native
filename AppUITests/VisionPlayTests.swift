@@ -94,6 +94,60 @@ nonisolated final class VisionPlayTests: XCTestCase {
         XCTAssertTrue(app.buttons["移除音檔"].firstMatch.waitForExistence(timeout: 10), "音檔存好了")
     }
 
+    // 只看畫面：淺色主題下的分享面板與章節面板
+    @MainActor func testLightPanels() throws {
+        continueAfterFailure = false
+        let server = try FakeLibrary(); defer { server.stop() }
+        server.sharable = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-server", server.url, "-fresh", "-writes", "-tab", "articles", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '甲刊000'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.buttons["顯示設定"].waitForExistence(timeout: 15))
+        app.buttons["顯示設定"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '外觀'")).firstMatch.tap()
+        sleep(1)
+        app.buttons["牛皮紙"].firstMatch.tap() // 「卡帶」畫面上有兩個，會點錯
+        app.buttons["完成"].tap()
+        sleep(1)
+        app.buttons["分享"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["建立分享網址"].waitForExistence(timeout: 10))
+        sleep(4)
+        app.buttons["建立分享網址"].tap()
+        XCTAssertTrue(app.buttons["停止分享"].waitForExistence(timeout: 10))
+        sleep(4)
+        app.buttons["完成"].tap()
+        sleep(1)
+        app.terminate()
+        // 章節用示範站的書，外觀沿用剛才選的
+        app.launchArguments = ["-server", "http://localhost:18890", "-keep", "-tab", "listen", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        XCTAssertTrue(app.buttons["播放 港邊的一日"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["播放 港邊的一日"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["mini.open"].waitForExistence(timeout: 5))
+        app.buttons["mini.open"].tap()
+        XCTAssertTrue(app.buttons["章節"].waitForExistence(timeout: 5))
+        app.buttons["章節"].tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        sleep(4)
+    }
+
+    // 打不開時的說明頁：返回鍵要在視窗最上面，不可以掉到中間
+    @MainActor func testProblemPageKeepsTopBar() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-server", "http://localhost:18890", "-fresh", "-tab", "books", "-readerError", "unreadable", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '港邊的一日'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        XCTAssertTrue(app.buttons["重新抓一次"].waitForExistence(timeout: 10))
+        sleep(3)
+        XCTAssertLessThan(app.buttons["返回"].frame.maxY, 120)
+    }
+
     // 音檔存到一半關掉視窗：在背後繼續存，打開時存好了，不用從頭來
     @MainActor func testClosingWindowMidDownloadStillFinishes() throws {
         continueAfterFailure = false

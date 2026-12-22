@@ -63,7 +63,7 @@ private struct ReaderPage: View {
         GeometryReader { space in
             let edge = space.safeAreaInsets.bottom
             ZStack(alignment: .top) {
-                if let problem { ReaderProblem(id: id, error: problem, retry: retry).padding(.top, Self.top).padding(.bottom, edge) }
+                if let problem { ReaderProblem(id: id, error: problem, retry: retry).fillsHeight().padding(.top, Self.top).padding(.bottom, edge) }
                 else { card(edge) }
                 if showsTop { topBar.transition(.asymmetric(insertion: .identity, removal: .opacity)) }
                 else { leaveFull }
@@ -623,7 +623,21 @@ private struct ZoomView: View {
                 else { ContentUnavailableView("這張圖打不開", systemImage: "photo") }
             }
             .background(.black)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("關閉", systemImage: "xmark") { dismiss() }.darkKey() } }
+            #if os(visionOS)
+            // 系統的鍵是半透明的，圖很亮時看不見，所以自己畫深底
+            .overlay(alignment: .topLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.title3).foregroundStyle(.white)
+                        .frame(width: Device.keySide, height: Device.keySide)
+                        .background(.black.opacity(0.75), in: .circle)
+                        .contentShape(.circle).contentShape(.hoverEffect, .circle)
+                }
+                .buttonStyle(.plain).padding(24).accessibilityLabel("關閉")
+            }
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            #else
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("關閉", systemImage: "xmark") { dismiss() } } }
+            #endif
         }
         .preferredColorScheme(.dark)
     }
