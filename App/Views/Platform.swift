@@ -114,10 +114,10 @@ extension View {
         tint(color)
         #endif
     }
-    // 疊在圖片上的鍵：圖很亮時也要看得到
-    @ViewBuilder func darkKey() -> some View {
+    // 眼鏡的說明頁不會自己撐滿，疊在上面的標題列會跟著掉到中間
+    @ViewBuilder func fillsHeight() -> some View {
         #if os(visionOS)
-        tint(.black)
+        frame(maxHeight: .infinity)
         #else
         self
         #endif

@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(visionOS)
   import UIKit
 
   // 沒有書封時，鎖定畫面用的卡帶圖：三色條、編號、標題、兩個捲盤。顏色是卡帶主題的。

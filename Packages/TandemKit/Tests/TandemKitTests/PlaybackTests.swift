@@ -398,6 +398,93 @@ import Testing
     #expect(p.phase == .paused && fake.control == .paused)
   }
 
+  // ---------- 眼鏡：視窗不在眼前 ----------
+  @Test func awayPausesInPlaceAndStaysPaused() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.run(4)
+    p.setPresence(.gone)
+    #expect(p.phase == .paused && fake.control == .paused && p.elapsed == 4 && at(s)?.sec == 4)
+    p.toggle()  // 不在的時候，耳機或控制中心按播放也不可以出聲
+    p.play("a", at: 20)
+    #expect(p.phase == .paused && fake.control == .paused && p.elapsed == 4)
+    p.setPresence(.here)
+    #expect(p.phase == .paused && fake.control == .paused)
+    p.toggle()
+    await wait { p.phase == .playing }
+    #expect(p.elapsed == 4)
+  }
+  @Test func leavingBrieflyKeepsPlaying() async {
+    let s = await store(), p = s.playback
+    p.leavingGrace = .milliseconds(300)
+    p.play("a")
+    await wait { p.phase == .playing }
+    p.setPresence(.leaving)
+    p.toggle()  // 寬限中不鎖，照樣能停能播
+    p.toggle()
+    await wait { p.phase == .playing }
+    p.setPresence(.here)
+    try? await Task.sleep(for: .milliseconds(600))
+    #expect(p.phase == .playing && fake.control == .playing)
+    // 上一次的計時不可以算進下一次
+    p.setPresence(.leaving)
+    #expect(p.phase == .playing)
+    p.setPresence(.here)
+  }
+  @Test func leavingTooLongPausesAndLocks() async {
+    let s = await store(), p = s.playback
+    p.leavingGrace = .milliseconds(100)
+    p.play("a")
+    await wait { p.phase == .playing }
+    fake.run(4)
+    p.setPresence(.leaving)
+    #expect(p.phase == .playing)
+    await wait("等滿了") { p.phase == .paused }
+    p.setPresence(.leaving)  // 從背景回來會先經過這一步，還不算回來
+    p.toggle()
+    #expect(p.phase == .paused && fake.control == .paused && p.elapsed == 4)
+    p.setPresence(.here)
+    #expect(p.phase == .paused)
+  }
+  @Test func goneDuringGracePausesAtOnce() async {
+    let s = await store(), p = s.playback
+    p.leavingGrace = .seconds(60)
+    p.play("a")
+    await wait { p.phase == .playing }
+    p.setPresence(.leaving)
+    p.setPresence(.gone)
+    #expect(p.phase == .paused && fake.control == .paused)
+  }
+  @Test func awayWhileInterruptedDoesNotResume() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    await wait { p.phase == .playing }
+    p.interruptionBegan()
+    p.setPresence(.gone)
+    p.setPresence(.here)
+    p.interruptionEnded(shouldResume: true)
+    #expect(p.phase == .paused && fake.control == .paused)
+  }
+  @Test func awayBeforeTheSoundOpensStaysQuiet() async {
+    let s = await store(), p = s.playback
+    p.play("a")
+    #expect(p.phase == .preparing)
+    p.setPresence(.gone)
+    await wait("檔案開好了") { !fake.seeks.isEmpty }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(p.phase == .paused && fake.control == .paused)
+  }
+  @Test func awayWhileWaitingForNetworkDoesNotPlayLater() async {
+    let s = await store(), p = s.playback
+    s.patience = .milliseconds(300)
+    fake.stuck = true
+    p.play("a")
+    await wait { p.phase == .failed(.notOnDevice) && fake.control == .waitingToPlayAtSpecifiedRate }
+    p.setPresence(.gone)
+    #expect(fake.control == .paused && p.phase == .paused)
+  }
+
   // ---------- 睡眠定時 ----------
   @Test func sleepFadesThenPauses() async {
     let s = await store(), p = s.playback

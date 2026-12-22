@@ -15,6 +15,9 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var wait = 0.0
     private var code: Int?
     var brokenSound = false // 書帶聲音，但音檔抓不到
+    var slowSound = 0 // 音檔抓得到，但每秒只給一塊，共這麼多塊
+    private var soundAsks = 0
+    var soundRequests: Int { queue.sync { soundAsks } }
     static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
     private var counts: [Int]
 
@@ -30,6 +33,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
                 if words.first == "PUT", !self.down { self.written += 1 }
                 if words.first == "PUT", !self.down, path.hasPrefix("/api/progress/"), let body = text.components(separatedBy: "\r\n\r\n").last,
                    let place = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] { self.places.append(place["all"] as? Double ?? -1) }
+                if self.slowSound > 0, path.hasPrefix("/api/audio/") { return self.drip(c) }
                 let late = words.first == "PUT" && path.hasPrefix("/api/share/") ? self.shareLate : 0
                 if !self.down, self.code == nil {
                     if late > 0 { self.queue.asyncAfter(deadline: .now() + late) { self.share("PUT", path, text) } } else { self.share(words.first ?? "", path, text) }
@@ -92,6 +96,17 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
             stopped = shares.count < had
         }
     }
+    private func drip(_ c: NWConnection) {
+        soundAsks += 1
+        let piece = Data(repeating: 7, count: 100_000), n = slowSound
+        c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: \(piece.count * n)\r\nConnection: close\r\n\r\n".utf8), completion: .idempotent)
+        for i in 1 ... n {
+            queue.asyncAfter(deadline: .now() + Double(i)) {
+                if i < n { c.send(content: piece, completion: .idempotent) }
+                else { c.send(content: piece, contentContext: .finalMessage, isComplete: true, completion: .idempotent) }
+            }
+        }
+    }
     // 內容常比標頭晚一步到，收滿了才算
     private func whole(_ c: NWConnection, _ got: Data = Data(), then: @escaping @Sendable (String) -> Void) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, end, error in
@@ -110,7 +125,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
         case "me": ["user": "a", "publicBase": sharable ? "https://read.example.com" : ""]
         case "share": shares.first { $0["item"] as? String == p.last } ?? [:]
         case "shares": p.count > 2 ? ["ok": stopped] : shares as Any
-        case "item" where p.last == Self.book: (["id": Self.book, "kind": "epub", "title": "霧中的書", "lang": "zh", "chapters": (1 ... 3).map { ["title": "第 \($0) 段路", "chars": 600] as [String: Any] }] as [String: Any]).merging(brokenSound ? ["audio": sound] : [:]) { $1 }
+        case "item" where p.last == Self.book: (["id": Self.book, "kind": "epub", "title": "霧中的書", "lang": "zh", "chapters": (1 ... 3).map { ["title": "第 \($0) 段路", "chars": 600] as [String: Any] }] as [String: Any]).merging(brokenSound || slowSound > 0 ? ["audio": sound] : [:]) { $1 }
         case "doc": ["html": String(repeating: "<p>霧裡只看得見前面三步。</p>", count: 40), "styles": [String](), "inline": "", "bodyClass": ""]
         case "progress": p.last == "history" ? [Any]() : progress ?? NSNull()
         case "item": ["id": p.last!, "kind": "md", "lang": "zh", "chapters": [["title": "章", "chars": 100]]]
@@ -122,7 +137,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     }
     private var sound: [String: Any] { ["id": "a0000000000000aa", "title": "霧中的書", "duration": 180, "cues": 0, "lang": "zh", "url": "/api/audio/a0000000000000aa.m4a?v=1", "vtt": "/api/vtt/a0000000000000aa", "cueMap": [Any](), "alignRate": 1] }
     private func items() -> [[String: Any]] {
-        [(["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"] as [String: Any]).merging(brokenSound ? ["audio": sound] : [:]) { $1 }]
+        [(["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"] as [String: Any]).merging(brokenSound || slowSound > 0 ? ["audio": sound] : [:]) { $1 }]
             + (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
     }
     private func item(_ s: Int, _ k: Int, new: Bool) -> [String: Any] {

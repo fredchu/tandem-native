@@ -9,8 +9,9 @@ extension View {
     func miniPlayer(_ playback: Playback, in space: Namespace.ID) -> some View {
         let shows = playback.itemID != nil && playback.reading == nil
         #if os(visionOS)
-        return ornament(visibility: shows ? .visible : .hidden, attachmentAnchor: .scene(.bottom)) {
-            MiniPlayer(space: space).frame(width: 520, height: 68).clipShape(.capsule)
+        // 掛在視窗下緣外面，不蓋住清單最後一列
+        return ornament(visibility: shows ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
+            MiniPlayer(space: space).frame(width: 520, height: 76).clipShape(.capsule).padding(.top, 12)
         }
         #else
         return tabViewBottomAccessory(isEnabled: shows) { MiniPlayer(space: space) }
@@ -79,7 +80,7 @@ private struct MiniPlayer: View {
                 .accessibilityLabel(["正在聽", item.title, playback.problem.map { Playback.brief($0, store.status.link) }].compactMap(\.self).joined(separator: "，")).accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
                 PlayPause().font(.title3).enlarges(playback.isPlaying ? "暫停" : "播放", playback.isPlaying ? "pause.fill" : "play.fill")
                 if !squeezed {
-                    Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3).enlarges("快轉 30 秒", "goforward.30")
+                    Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.keyShape().font(.title3).enlarges("快轉 30 秒", "goforward.30")
                 }
             }
             .labelStyle(.iconOnly)
@@ -125,11 +126,15 @@ private struct MiniActions: View {
 }
 
 struct PlayPause: View {
+    var side = Device.keySide // 只有眼鏡用，手機的大小由外面決定
     @Environment(Playback.self) private var playback
     var body: some View {
         Button { playback.toggle() } label: {
             Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
                 .frame(minWidth: 30)
+                #if os(visionOS)
+                .frame(width: side, height: side).contentShape(.circle).contentShape(.hoverEffect, .circle)
+                #endif
         }
         .accessibilityLabel(playback.isPlaying ? "暫停" : "播放")
     }
@@ -176,8 +181,10 @@ struct NowPlaying: View {
             let layout = wide ? AnyLayout(SideBySide()) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 VStack(spacing: 0) {
+                    #if !os(visionOS)
                     if !wide { handle }
-                    header(item).padding(.horizontal, 24).padding(.top, 10)
+                    #endif
+                    header(item).padding(.horizontal, 24).padding(.top, Self.top)
                 }
                 .dynamicTypeSize(...keyLimit)
                 .contentShape(.rect).pullsDown { dismiss() }
@@ -185,7 +192,7 @@ struct NowPlaying: View {
                     if playback.cues.isEmpty { BigReels() } else { Sentences() }
                 }
                 .frame(maxHeight: .infinity)
-                TimeBar().padding(.horizontal, 24).dynamicTypeSize(...keyLimit)
+                TimeBar().column().padding(.horizontal, 24).dynamicTypeSize(...keyLimit)
                 VStack(spacing: 0) {
                     Transport().padding(.top, wide || size.isAccessibilitySize ? 4 : 14)
                     extras.dynamicTypeSize(...(wide ? .xxxLarge : keyLimit)).padding(.horizontal, wide ? 8 : 24).padding(.vertical, wide ? 4 : size.isAccessibilitySize ? 6 : 16)
@@ -199,7 +206,7 @@ struct NowPlaying: View {
             .frame(maxWidth: .infinity)
             .background(palette.tape.ignoresSafeArea())
             .accessibilityAction(.escape) { dismiss() }
-            .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette) }
+            .sheet(isPresented: $showsChapters) { ChapterList().environment(\.palette, palette.panel) }
             .modifier(AsksSoundConflict(where: !showsChapters, always: true))
             // 暫停時畫面不會自己重畫，要有人每分鐘叫一次
             .task(id: playback.sleep) {
@@ -214,6 +221,11 @@ struct NowPlaying: View {
         }
     }
 
+    #if os(visionOS)
+    private static let top = 24.0 // 跟左右一樣寬，按鍵才會貼合視窗的圓角
+    #else
+    private static let top = 10.0
+    #endif
     private var wide: Bool { height == .compact }
     // 橫放很矮，按鍵那一欄的字少放大兩級，最底下那排再少一級，定時的字才放得下；句子照樣放大
     private var keyLimit: DynamicTypeSize { wide ? .accessibility1 : .accessibility3 }
@@ -223,6 +235,13 @@ struct NowPlaying: View {
 
     private func header(_ item: LibraryItem) -> some View {
         HStack(alignment: .top) {
+            #if os(visionOS)
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.title3).foregroundStyle(palette.tapeInk).roundKey()
+            }
+            .buttonStyle(.plain).floating(in: .circle)
+            .accessibilityLabel("關閉").accessibilityIdentifier("player.close")
+            #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(CatNo.text(item.no)).font(.numeral(14, relativeTo: .footnote)).tracking(0.8).foregroundStyle(palette.tapeDim)
                 Text(item.title).font(.title3.weight(.bold)).lineLimit(2)
@@ -233,14 +252,18 @@ struct NowPlaying: View {
                 .font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(1).accessibilityElement(children: .combine)
                 if let words = saving(item) { Text(words).font(.footnote).foregroundStyle(palette.tapeDim).lineLimit(2).accessibilityIdentifier("player.saving") }
             }
+            .column()
             Spacer(minLength: 12)
             Menu {
                 Button("看全文", systemImage: "doc.text") { playback.fullText = item.id; dismiss() }
                 if !item.pinned { Button("存到\(Device.name)", systemImage: "arrow.down.to.line") { store.setPinned(item.id, true) } }
                 AudioChoices(item: item)
             } label: {
-                Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).frame(width: 44, height: 44).contentShape(.circle)
+                Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).roundKey()
             }
+            #if os(visionOS)
+            .buttonStyle(.plain)
+            #endif
             .floating(touch: true, in: .circle)
             .accessibilityLabel("更多")
         }
@@ -259,30 +282,33 @@ struct NowPlaying: View {
 
     private var extras: some View {
         let rate = Menu { RatePicker().pickerStyle(.inline) } label: {
-            Text(Playback.rateWords(playback.rate)).font(.numeral(20, relativeTo: .title3)).frame(maxWidth: .infinity, minHeight: 44)
+            Text(Playback.rateWords(playback.rate)).font(.numeral(20, relativeTo: .title3)).frame(maxWidth: .infinity, minHeight: Device.keySide)
         }.accessibilityLabel("速度").accessibilityValue("\(playback.rate.formatted()) 倍")
         let sleep = Menu { SleepChoices() } label: {
             HStack(spacing: 4) {
                 Image(systemName: playback.sleep == nil ? "moon" : "moon.fill")
                 if let w = playback.sleepWords(at: max(now, .now)) { Text(w).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(wide ? 0.6 : 1) }
-            }.frame(maxWidth: .infinity, minHeight: 44)
+            }.frame(maxWidth: .infinity, minHeight: Device.keySide)
         }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords(at: max(now, .now)) ?? "關")
         #if !os(visionOS)
         // 系統的按鍵圖示會撐滿整格，所以圖示自己放，透明的系統按鍵蓋在上面接手指
         let route = Image(systemName: "airplay.audio").accessibilityHidden(true)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: Device.keySide)
             .overlay { RoutePicker().accessibilityLabel("輸出裝置") }
         #else
         let route = EmptyView() // 聲音從哪裡出來由系統管
         #endif
         let list = Button { showsChapters = true } label: {
-            Image(systemName: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
+            Image(systemName: "list.bullet").frame(maxWidth: .infinity, minHeight: Device.keySide)
         }.accessibilityLabel("章節")
         return Group {
             if size.isAccessibilitySize, !wide {
                 Grid(verticalSpacing: 0) { GridRow { rate; sleep }; GridRow { route; list } }
             } else {
                 HStack { rate; sleep; route; list }
+                    #if os(visionOS)
+                    .frame(maxWidth: 480)
+                    #endif
             }
         }
         .font(.title3).foregroundStyle(palette.tapeInk)
@@ -311,6 +337,11 @@ private struct Sentences: View {
     @Environment(\.accessibilityReduceMotion) private var calm
     @Environment(\.dynamicTypeSize) private var size
     @State private var follows = true
+    #if os(visionOS)
+    private static let gap = 0.0 // 留白併進每一句，看著亮起來的一塊才夠大
+    #else
+    private static let gap = 18.0
+    #endif
     @State private var height = 0.0
 
     var body: some View {
@@ -319,7 +350,7 @@ private struct Sentences: View {
         let now = cues.contains { $0.id == current } ? current : cues.first?.id
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: Self.gap) {
                     ForEach(cues) { cue in
                         Button { playback.seek(cue.start); follows = true } label: {
                             Text(cue.text)
@@ -329,6 +360,9 @@ private struct Sentences: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.leading, 14)
                                 .overlay(alignment: .leading) { if cue.id == now { Rectangle().fill(Palette.red).frame(width: 5) } }
+                                #if os(visionOS)
+                                .padding(.vertical, 9).contentShape(.rect).contentShape(.hoverEffect, .rect(cornerRadius: 12))
+                                #endif
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("從這句開始")
@@ -336,6 +370,7 @@ private struct Sentences: View {
                         .id(cue.id)
                     }
                 }
+                .column()
                 .padding(.horizontal, 24)
             }
             .scrollIndicators(.hidden)
@@ -442,7 +477,7 @@ private struct Transport: View {
     var body: some View {
         HStack(spacing: 36) {
             skip("倒轉 15 秒", "gobackward.15", -15, chapter: -1, "上一章")
-            PlayPause()
+            PlayPause(side: 76)
                 .font(.system(size: 34, weight: .bold)).foregroundStyle(.white)
                 .frame(width: 76, height: 76).background(Palette.redKey, in: .circle).contentShape(.circle)
                 .buttonStyle(.plain).accessibilityIdentifier("player.play")
@@ -470,6 +505,9 @@ private struct PressStart: ButtonStyle {
     let began: () -> Void
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+            #if os(visionOS)
+            .contentShape(.hoverEffect, .circle).hoverEffect() // 自己畫的按鍵不會自動亮
+            #endif
             .onChange(of: configuration.isPressed) { if $1 { began() } }
     }
 }
@@ -508,7 +546,7 @@ private struct ChapterList: View {
             .navigationTitle("章節").toolbarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: "checkmark") { dismiss() } } }
         }
-        .tint(palette.tapeInk)
+        .panelTint(palette.tapeInk)
         .presentationDetents([.medium, .large])
     }
     private var state: StateMarkKind {
@@ -598,6 +636,25 @@ private struct PullDown: UIGestureRecognizerRepresentable {
 #endif
 
 private extension View {
+    // 眼鏡的視窗很寬，內容收在中間一欄。手機照原樣
+    @ViewBuilder func column() -> some View {
+        #if os(visionOS)
+        frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
+        #else
+        self
+        #endif
+    }
+    // 圓形按鍵的圖示：可點範圍與注視時亮的範圍都是這個圓
+    func roundKey() -> some View {
+        frame(width: Device.keySide, height: Device.keySide).contentShape(.circle).contentShape(.hoverEffect, .circle)
+    }
+    @ViewBuilder func keyShape() -> some View {
+        #if os(visionOS)
+        labelStyle(KeyLabel())
+        #else
+        self
+        #endif
+    }
     @ViewBuilder func pullsDown(_ close: @escaping () -> Void) -> some View {
         #if os(visionOS)
         self
@@ -606,3 +663,9 @@ private extension View {
         #endif
     }
 }
+
+#if os(visionOS)
+private struct KeyLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.icon.roundKey() }
+}
+#endif

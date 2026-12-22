@@ -61,6 +61,7 @@ public final class PlaybackController {
   public func play(_ id: String) { play(id, at: nil) }
   /// 從指定秒數播，例如「從這段開始唸」。
   public func play(_ id: String, at seconds: Double?) {
+    guard !away else { return }
     let id = store?.currentID(for: id) ?? id
     if itemID != id { take(id, fromHere: seconds != nil) }
     guard itemID == id else { return }
@@ -119,7 +120,10 @@ public final class PlaybackController {
   private var lines: [Cue] = []
   @ObservationIgnored private var sound: Sound?
   @ObservationIgnored private var trouble: ReaderError?
-  @ObservationIgnored private var opened = false  // 播放器裡有這一項的音檔
+  @ObservationIgnored private var away = false  // 眼鏡的視窗不在眼前
+  @ObservationIgnored private var leavingTask: Task<Void, Never>?
+  @ObservationIgnored var leavingGrace = Duration.seconds(3)
+  @ObservationIgnored private var opened = false // 播放器裡有這一項的音檔
   @ObservationIgnored private(set) var isLocal = false
   @ObservationIgnored private var want: Double?  // 還沒開檔時，使用者指定的秒數
   @ObservationIgnored private var job = 0  // 換一項或重新開檔就加一，舊工作回來時作廢
@@ -131,7 +135,7 @@ public final class PlaybackController {
   @ObservationIgnored private var sleepEnd: Double?
   @ObservationIgnored private var sleeper: Task<Void, Never>?
   @ObservationIgnored private var watchdog: Task<Void, Never>?
-  #if os(iOS)
+  #if os(iOS) || os(visionOS)
     @ObservationIgnored private lazy var system = SystemControls(self)
   #endif
 
@@ -345,7 +349,7 @@ public final class PlaybackController {
   private func apply() {
     guard opened, core.settled else { return }
     guard core.desired else { return player.pause() }
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
       if preview == nil { system.activate() }
     #endif
     player.play()
@@ -413,6 +417,29 @@ public final class PlaybackController {
   }
   func interruptionEnded(shouldResume: Bool) {
     if core.interruptionEnded(shouldResume: shouldResume), let itemID { play(itemID) } else { showPhase() }
+  }
+  /// 眼鏡用。here：視窗在眼前。leaving：系統說不在使用中，可能一秒就回來，等滿 `leavingGrace` 才算離開。
+  /// gone：真的離開了。手機可以在背景播，不叫這個。
+  public enum Presence: Sendable { case here, leaving, gone }
+  public func setPresence(_ now: Presence) {
+    switch now {
+    case .here: setAway(false)
+    case .gone: setAway(true)
+    case .leaving:
+      guard !away, leavingTask == nil else { return }  // 已經離開的，要真的回來才解開
+      leavingTask = Task { [weak self, leavingGrace] in
+        try? await Task.sleep(for: leavingGrace)
+        if !Task.isCancelled { self?.setAway(true) }
+      }
+    }
+  }
+  // 離開就停在原位，不在的時候誰也不能叫它播，回來也不自動續播。
+  private func setAway(_ now: Bool) {
+    leavingTask?.cancel()
+    leavingTask = nil
+    away = now
+    // 不看 phase：被打斷、等網路回來的，之後都會自己出聲，也要停
+    if now, core.desired || core.interrupted { toggle(to: false) }
   }
   func outputGone() { if itemID != nil { toggle(to: false) } }
 
@@ -559,7 +586,7 @@ public final class PlaybackController {
     tellSystem()
   }
   private func tellSystem() {
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
       guard preview == nil else { return }
       guard let itemID, let item = store?.records[itemID]?.item else { return system.show(nil) }
       guard phase != .idle, opened || core.desired else { return }  // 重開 App 還沒按播放，不去占鎖定畫面
