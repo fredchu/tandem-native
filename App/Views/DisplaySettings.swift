@@ -23,11 +23,6 @@ struct DisplaySettings: View {
                     Text("楷體").tag("kai")
                     Text("照書本").tag("book")
                 }
-                Picker("對齊", selection: $settings.typography.align) {
-                    Text("照書本").tag("book")
-                    Text("靠左").tag("start")
-                    Text("左右對齊").tag("justify")
-                }
             } header: { Text("文字").foregroundStyle(palette.ink2) }
             .listRowBackground(palette.field)
             Section {
@@ -56,6 +51,35 @@ struct DisplaySettings: View {
                     catch { failed = true }
                 }))
             } header: { Text("版面").foregroundStyle(palette.ink2) }
+            .listRowBackground(palette.field)
+            Section {
+                Stepper(value: $settings.typography.pad, in: 0 ... 96, step: 4) { LabeledContent("左右留白") { Text("\(Int(settings.typography.pad))").font(.numeral(17, relativeTo: .body)).foregroundStyle(palette.ink2) } }
+                    .accessibilityValue("\(Int(settings.typography.pad))").accessibilityIdentifier("左右留白")
+                Picker("一行最長", selection: $settings.typography.measure) {
+                    Text("短").tag("narrow")
+                    Text("中").tag("normal")
+                    Text("長").tag("wide")
+                }
+                Picker("段落間距", selection: $settings.typography.spacing) {
+                    Text("照書本").tag(Double?.none)
+                    ForEach(Array(stride(from: 0.0, through: 3, by: 0.25)), id: \.self) { Text($0, format: .number.precision(.fractionLength(2))).tag(Double?.some($0)) }
+                }
+                Picker("首行縮排", selection: $settings.typography.indent) {
+                    Text("照書本").tag("book")
+                    Text("縮兩字").tag("on")
+                    Text("不縮").tag("off")
+                }
+                Picker("對齊", selection: $settings.typography.align) {
+                    Text("照書本").tag("book")
+                    Text("靠左").tag("start")
+                    Text("左右對齊").tag("justify")
+                }
+                Picker("原書樣式", selection: $settings.typography.bookStyle) {
+                    Text("並讀").tag(false)
+                    Text("照書本").tag(true)
+                }
+            } header: { Text("頁面").foregroundStyle(palette.ink2) }
+            footer: { Text("「一行最長」要畫面夠寬才看得出差別。「原書樣式」選照書本，會用書自己設的留白、底色、字級和行高。").foregroundStyle(palette.ink2) }
             .listRowBackground(palette.field)
         }
         .foregroundStyle(palette.ink)

@@ -12,6 +12,13 @@ export function typography(host:HTMLElement,current:()=>Book, jump:(n:number,pos
     data.align=options.align??'book'
     data.vertical=options.vertical??'book'
     data.bi=options.bilingual??'both'
+    data.measure=options.measure??'normal'
+    data.indent=options.indent??'book'
+    data.spacing=options.spacing==null?'book':'set'
+    data.bookstyle=options.bookStyle?'on':'off'
+    const style=document.documentElement.style
+    style.setProperty('--pad',(options.pad??22)+'px')
+    style.setProperty('--pgap',(options.spacing??0)+'em')
     columns=options.layout==='columns'
     pages=columns||options.layout==='pages'  // 寬度不夠放兩欄時改單欄
     return JSON.stringify(Object.entries(options).sort()) // App 每次送來的欄位順序不一定一樣

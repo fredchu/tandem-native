@@ -7,7 +7,32 @@ public struct ReaderTypography: Codable, Equatable, Sendable {
   public var layout = "scroll"
   public var vertical = "book"
   public var bilingual = "both"
+  public var pad = 22.0  // 左右留白，點
+  public var measure = "normal"  // 一行最長：narrow｜normal｜wide
+  public var spacing: Double?  // 段落間距，幾個字高；沒有就照書本
+  public var indent = "book"
+  public var bookStyle = false  // 書自己設的整頁留白、底色、字級、行高
   public init() {}
+}
+extension ReaderTypography {
+  // 舊版存下來的沒有新欄位。少一欄就解不開的話，使用者的全部設定會一起不見
+  public init(from decoder: any Decoder) throws {
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    func read<T: Decodable>(_ key: CodingKeys, _ value: inout T) throws {
+      if let saved = try box.decodeIfPresent(T.self, forKey: key) { value = saved }
+    }
+    self.init()
+    try read(.font, &font)
+    try read(.align, &align)
+    try read(.layout, &layout)
+    try read(.vertical, &vertical)
+    try read(.bilingual, &bilingual)
+    try read(.pad, &pad)
+    try read(.measure, &measure)
+    spacing = try box.decodeIfPresent(Double.self, forKey: .spacing)
+    try read(.indent, &indent)
+    try read(.bookStyle, &bookStyle)
+  }
 }
 
 struct ConversionSettings: Codable, Sendable {

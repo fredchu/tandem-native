@@ -1,10 +1,13 @@
 /* 附的字體排第一：iPhone 沒有宋體和楷體，模擬器卻借得到 Mac 的 */
-:root { --serif:'Noto Serif TC','Songti TC',serif; --kai:'LXGW WenKai TC','Kaiti TC',serif; --fs:17px; --lh:1.85; --pad:22px; --measure:36em; -webkit-text-size-adjust:100%; }
+:root { --serif:'Noto Serif TC','Songti TC',serif; --kai:'LXGW WenKai TC','Kaiti TC',serif; --fs:17px; --lh:1.85; --pad:22px; --chars:36; --measure:calc(var(--chars)*1em); -webkit-text-size-adjust:100%; }
+/* 一行最長幾個字。變數在哪裡算就用哪裡的字級，所以整條要在這裡重寫 */
+.deckapp[data-measure='narrow'] { --chars:28; --measure:calc(var(--chars)*1em) }
+.deckapp[data-measure='wide'] { --chars:46; --measure:calc(var(--chars)*1em) }
 body { margin:0; background:var(--card); font-family:var(--sans) }
 /* 圖長高時 iOS 27 會自己捲動留住位置，26 不會。一律關掉，由 reader-host 管，不然會推兩次，還被當成使用者捲的 */
 .card { position:absolute; inset:var(--top,0px) 0 var(--bottom,0px); margin:0; overflow-anchor:none }
 /* 眼鏡的視窗很寬，由 App 給 --widest；沒給就照原本的欄寬 */
-.deckapp[data-flow='y'] .card > * { max-width:min(var(--measure),var(--widest,var(--measure))) }
+.deckapp[data-flow='y']:not([data-measure='wide']) .card > * { max-width:min(var(--measure),var(--widest,var(--measure))) }
 .bk img.broken { display:block; min-height:44px; background:var(--rule) }
 #now { position:absolute; width:4px; background:var(--red); pointer-events:none }
 #now[hidden] { display:none }
@@ -23,7 +26,7 @@ body { margin:0; background:var(--card); font-family:var(--sans) }
 /* 翻頁的位置全由程式算。圖長高時瀏覽器自己補捲，會跟程式算的打架 */
 .deckapp[data-flow='page'] .card { touch-action:pan-y; will-change:transform; overflow-anchor:none }
 /* 雙欄：高度固定，往右長出新欄，一次翻兩欄。一行最長照 --measure，多的寬度平分給兩邊和中間；兩邊不可以比中間寬，不然會露出隔壁頁 */
-.deckapp[data-flow='cols'] { --side:max(40px,calc((100vw - 72*var(--fs))/3)) }
+.deckapp[data-flow='cols'] { --side:max(40px,var(--pad),calc((100vw - 2*var(--chars)*var(--fs))/3)) }
 .deckapp[data-flow='cols'] .card { overflow:hidden; box-sizing:border-box; padding:24px calc(var(--side) - 2px) 22px; touch-action:pan-y }
 .deckapp[data-flow='cols'] .bk { box-sizing:border-box; height:100%; margin:0 !important; padding:0 !important; column-count:2; column-gap:var(--side); column-fill:auto; column-rule:1px solid var(--rule) }
 /* 橫放大字：超過半頁高的行會被引擎當成大圖，章標題也會被截斷。 */

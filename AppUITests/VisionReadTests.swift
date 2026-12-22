@@ -134,6 +134,19 @@ nonisolated final class VisionReadTests: XCTestCase {
         XCTAssertEqual(shown(), before, "滑回來要是同一頁")
         checkMarks()
     }
+    // 只看畫面：「頁面」的設定
+    @MainActor func testPageSettings() {
+        open("books", "港邊的一日")
+        app.buttons["顯示設定"].tap()
+        for _ in 0 ..< 3 { app.collectionViews.firstMatch.swipeUp() }
+        sleep(4)
+        pick("一行最長", "短")
+        pick("段落間距", "2.00")
+        pick("首行縮排", "縮兩字")
+        app.buttons["完成"].tap()
+        sleep(5)
+    }
+
     // 只看畫面：淺色主題的內文、面板、備註、全螢幕
     @MainActor func testLightLooks() {
         open("books", "港邊的一日")

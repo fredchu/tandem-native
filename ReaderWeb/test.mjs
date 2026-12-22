@@ -1254,7 +1254,8 @@ async function columns(t,{width=1280,height=720,fontSize=17,at=null,images=false
 const neat=(s,why)=>{
   assert.equal(s.flow,'cols',why)
   assert.deepEqual(s.bad,[],why+'：字被切到')
-  assert.ok(s.lefts.length>=1&&s.lefts.length<=2,why+'：看到 '+s.lefts+' 這幾欄')
+  const starts=s.lefts.filter((x,i)=>!i||x-s.lefts[i-1]>80)  // 縮排的行首不算另一欄
+  assert.ok(starts.length>=1&&starts.length<=2,why+'：看到 '+s.lefts+' 這幾欄')
 }
 for(const [width,height,fontSize,css] of [[1280,720,17,''],[820,600,17,''],[1000,700,30,''],[2200,1100,17,''],[1280,720,20,'.bk{padding:0 30px;margin:0 5%}']])
 test(`雙欄一路翻到章尾，不漏段、不露第三欄：${width}×${height} 字${fontSize}${css&&' 書本自己有留白'}`,async t=>{
@@ -1377,4 +1378,36 @@ test('雙欄跟讀：唸到下一頁自己翻過去，往前翻走就不搶，�
   assert.equal(await p.evaluate(()=>now().on),false)
   await p.evaluate(()=>reader.back());await p.waitForTimeout(500)
   const back=await p.evaluate(()=>now());assert.ok(back.on);assert.equal(back.left,home.left)
+})
+// 「頁面」設定：每一項都要真的改到版面，換設定時還停在原來那一段
+for(const layout of ['scroll','pages','columns'])test('頁面設定改得到內文，也停在原段：'+layout,async t=>{
+  const p=await columns(t,{css:":where([data-bookstyle='on']) .bk{color:rgb(1,2,3)} :where([data-bookstyle='on']) .bk p{font-size:12px}"})
+  const set=o=>p.evaluate(o=>{const s=look(o.layout);Object.assign(s.typography,o);reader.apply(s)},{layout,...o})
+  await set({});await p.waitForTimeout(400)
+  await p.evaluate(()=>reader.jump(0,{ch:0,off:900}));await p.waitForTimeout(400)
+  const at=await p.evaluate(()=>reader.currentPos().off)
+  const read=()=>p.evaluate(()=>{
+    const main=document.querySelector('main'),bk=main.querySelector('.bk'),s=getComputedStyle(document.querySelector('#p20')),c=getComputedStyle(bk)
+    const wide=[...document.querySelector('#p20').getClientRects()][0].width
+    return {pad:parseFloat(getComputedStyle(main).paddingLeft),wide,gap:parseFloat(s.marginBottom),indent:s.textIndent,align:s.textAlign,color:c.color,size:s.fontSize}
+  })
+  const base=await read(),stay=async why=>{
+    await p.waitForTimeout(400)
+    const s=await p.evaluate(off=>({...seen(),off:reader.currentPos().off}),at)
+    if(layout==='columns')neat(s,why)
+    assert.ok(Math.abs(s.off-at)<250,`${why}：從 ${at} 跑到 ${s.off}`)
+  }
+  assert.equal(base.size,'17px','預設不套書自己的字級')
+  await set({pad:96});await stay('留白');assert.ok((await read()).pad>=94)
+  await set({pad:0});await stay('不留白');if(layout!=='columns')assert.equal((await read()).pad,0)
+  await set({measure:'narrow'});await stay('短')
+  const short=(await read()).wide;assert.ok(Math.abs(short-28*17)<3,'短：'+short)
+  await set({measure:'wide'});await stay('長');assert.ok((await read()).wide>short+50)
+  await set({spacing:2});await stay('段距');assert.equal((await read()).gap,34)
+  await set({spacing:0});await stay('沒有段距');assert.equal((await read()).gap,0)
+  await set({indent:'on'});await stay('縮排');assert.equal((await read()).indent,'34px')
+  await set({align:'justify'});await stay('對齊');assert.equal((await read()).align,'justify')
+  await set({bookStyle:true});await p.waitForTimeout(300)
+  const book=await read();assert.equal(book.color,'rgb(1, 2, 3)');assert.equal(book.size,'12px')
+  await set({});await stay('全部改回來');assert.deepEqual(await read(),base)
 })

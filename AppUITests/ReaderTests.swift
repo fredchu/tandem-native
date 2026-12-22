@@ -163,6 +163,36 @@ nonisolated final class ReaderTests: XCTestCase {
         XCTAssertEqual(stepper.value as? String, "18", app.debugDescription)
     }
 
+    // 「頁面」六項都在、改得動，關掉重開還是改過的樣子
+    @MainActor func testPageSettings() async throws {
+        try await launch()
+        open("巷口的書店")
+        app.buttons["顯示設定"].tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
+        for _ in 0 ..< 5 where !(setting("原書樣式").exists && setting("原書樣式").isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        app.steppers["左右留白"].buttons.element(boundBy: 1).tap()
+        for (name, value) in [("一行最長", "短"), ("段落間距", "1.50"), ("首行縮排", "縮兩字"), ("對齊", "左右對齊"), ("原書樣式", "照書本")] {
+            setting(name).tap()
+            app.buttons[value].firstMatch.tap()
+            sleep(1)
+        }
+        shot("readerPage")
+        app.buttons["完成"].tap()
+        sleep(1)
+        shot("readerPageText")
+        app.terminate()
+        try await launch(fresh: false)
+        open("巷口的書店")
+        app.buttons["顯示設定"].tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
+        for _ in 0 ..< 5 where !(setting("原書樣式").exists && setting("原書樣式").isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertEqual(app.steppers["左右留白"].value as? String, "26")
+        for (name, value) in [("一行最長", "短"), ("段落間距", "1.50"), ("首行縮排", "縮兩字"), ("對齊", "左右對齊"), ("原書樣式", "照書本")] {
+            XCTAssertTrue(setting(name).label.contains(value) || setting(name).value as? String == value, "\(name)：\(setting(name).label)")
+        }
+    }
+    @MainActor private func setting(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+
     // 從顯示設定換字體，關掉面板就看得到；離開再打開也還是那個字體
     @MainActor func testFontSwitch() async throws {
         try await launch()
