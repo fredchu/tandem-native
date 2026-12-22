@@ -121,6 +121,8 @@ public final class PlaybackController {
   @ObservationIgnored private var sound: Sound?
   @ObservationIgnored private var trouble: ReaderError?
   @ObservationIgnored private var away = false  // 眼鏡的視窗不在眼前
+  @ObservationIgnored private var leavingTask: Task<Void, Never>?
+  @ObservationIgnored var leavingGrace = Duration.seconds(3)
   @ObservationIgnored private var opened = false // 播放器裡有這一項的音檔
   @ObservationIgnored private(set) var isLocal = false
   @ObservationIgnored private var want: Double?  // 還沒開檔時，使用者指定的秒數
@@ -416,9 +418,25 @@ public final class PlaybackController {
   func interruptionEnded(shouldResume: Bool) {
     if core.interruptionEnded(shouldResume: shouldResume), let itemID { play(itemID) } else { showPhase() }
   }
-  /// 眼鏡用：視窗不在眼前就停在原位，不在的時候誰也不能叫它播，回來也不自動續播。
-  /// 手機可以在背景播，不叫這個。
-  public func setAway(_ now: Bool) {
+  /// 眼鏡用。here：視窗在眼前。leaving：系統說不在使用中，可能一秒就回來，等滿 `leavingGrace` 才算離開。
+  /// gone：真的離開了。手機可以在背景播，不叫這個。
+  public enum Presence: Sendable { case here, leaving, gone }
+  public func setPresence(_ now: Presence) {
+    switch now {
+    case .here: setAway(false)
+    case .gone: setAway(true)
+    case .leaving:
+      guard !away, leavingTask == nil else { return }  // 已經離開的，要真的回來才解開
+      leavingTask = Task { [weak self, leavingGrace] in
+        try? await Task.sleep(for: leavingGrace)
+        if !Task.isCancelled { self?.setAway(true) }
+      }
+    }
+  }
+  // 離開就停在原位，不在的時候誰也不能叫它播，回來也不自動續播。
+  private func setAway(_ now: Bool) {
+    leavingTask?.cancel()
+    leavingTask = nil
     away = now
     // 不看 phase：被打斷、等網路回來的，之後都會自己出聲，也要停
     if now, core.desired || core.interrupted { toggle(to: false) }

@@ -46,13 +46,13 @@ struct TandemNativeApp: App {
                 #endif
         }
         #if os(visionOS)
-        .defaultSize(width: 1100, height: 820)
+        .defaultSize(Self.windowSize)
         .windowResizability(.contentMinSize)
         #endif
-        .onChange(of: phase) { old, new in
+        .onChange(of: phase) { _, new in
             #if os(visionOS)
-            // 按旋鈕回主畫面只到 inactive，不進背景（26.2 模擬器實測）；旁邊開著別的 App 時仍是 active
-            if old == .active || new == .active { store.playback.setAway(new != .active) }
+            // 按旋鈕回主畫面只到 inactive，不進背景（26.2 模擬器實測）；真眼鏡上 inactive 也會一秒就恢復，所以要等一下才算離開
+            store.playback.setPresence(new == .active ? .here : new == .background ? .gone : .leaving)
             #endif
             if new == .active { Task { await store.refresh() } } else { settings.persistAnchors() }
             if new == .background { Self.askForWakeUp() }
@@ -62,6 +62,15 @@ struct TandemNativeApp: App {
             _ = await store.backgroundUpdate()
         }
     }
+
+    #if os(visionOS)
+    private static var windowSize: CGSize {
+        #if DEBUG
+        if CommandLine.arguments.contains("-smallWindow") { return CGSize(width: 760, height: 600) } // 拍最小的樣子
+        #endif
+        return CGSize(width: 1100, height: 820)
+    }
+    #endif
 
     // 請系統之後找時間喚醒更新；什麼時候醒由系統決定，最快一小時後
     nonisolated private static let wakeUp = "tandem.refresh"

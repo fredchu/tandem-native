@@ -16,7 +16,7 @@ nonisolated final class VisionPlayTests: XCTestCase {
         let app = open("-tab", "books")
         XCTAssertTrue(mini(app, "暫停").waitForExistence(timeout: 15))
         XCUIDevice.shared.press(.home)
-        sleep(4) // 回主畫面時系統不算進背景，沒有狀態可以等
+        sleep(6) // 離開超過 3 秒才算。回主畫面時系統不算進背景，沒有狀態可以等
         app.activate()
         XCTAssertTrue(mini(app, "播放").waitForExistence(timeout: 10), "回來要停著")
         XCTAssertFalse(mini(app, "暫停").exists)
@@ -75,7 +75,7 @@ nonisolated final class VisionPlayTests: XCTestCase {
         sleep(3)
         XCTAssertNotEqual(time.value as? String, a, "時間要往前走")
         XCUIDevice.shared.press(.home)
-        sleep(1)
+        sleep(6)
         app.activate()
         XCTAssertTrue(time.waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons["player.play"].label, "播放")
@@ -92,6 +92,36 @@ nonisolated final class VisionPlayTests: XCTestCase {
         sleep(2)
         app.buttons["更多"].tap()
         XCTAssertTrue(app.buttons["移除音檔"].firstMatch.waitForExistence(timeout: 10), "音檔存好了")
+    }
+
+    // 音檔存到一半關掉視窗：在背後繼續存，打開時存好了，不用從頭來
+    @MainActor func testClosingWindowMidDownloadStillFinishes() throws {
+        continueAfterFailure = false
+        let server = try FakeLibrary(); defer { server.stop() }
+        server.slowSound = 15
+        let app = XCUIApplication()
+        app.launchArguments = ["-server", server.url, "-fresh", "-tab", "listen", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '霧中的書' AND label BEGINSWITH 'TND'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["存到眼鏡"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["存到眼鏡"].firstMatch.tap()
+        let ring = app.buttons["row.download"].firstMatch
+        XCTAssertTrue(ring.waitForExistence(timeout: 10))
+        sleep(3)
+        XCTAssertTrue(ring.exists, "還在存")
+        let close = XCUIApplication(bundleIdentifier: "com.apple.RealityChrome").buttons["CloseButton"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        sleep(4)
+        app.activate()
+        XCTAssertTrue(app.buttons["row.play"].firstMatch.waitForExistence(timeout: 30), "存完了，換回播放鍵")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '音檔沒存好'")).firstMatch.exists)
+        XCTAssertEqual(server.soundRequests, 1, "接著存，沒有重抓")
+        row.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["移除音檔"].firstMatch.waitForExistence(timeout: 5), "音檔真的在")
     }
 }
 #endif
