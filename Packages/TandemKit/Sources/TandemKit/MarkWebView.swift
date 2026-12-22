@@ -4,8 +4,9 @@ import WebKit
   var selection: ReaderSelection?
   weak var readerSession: ReaderSession?
 
-  func choose(_ action: SelectionAction) {
-    guard let selection else { return }
+  // kept：選單打開時選的字。按下選單那一刻選取可能已經被清掉
+  func choose(_ action: SelectionAction, kept: ReaderSelection? = nil) {
+    guard let selection = selection ?? kept else { return }
     self.selection = nil
     evaluateJavaScript("getSelection()?.removeAllRanges()")
     readerSession?.onSelection?(selection, action)
@@ -23,12 +24,14 @@ import WebKit
     super.didMoveToWindow()
     takeFocus()
   }
+  #endif
 
+  #if os(iOS) || os(visionOS)
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
-    guard selection != nil, builder.menu(for: .standardEdit) != nil else { return }
-    let highlight = UIAction(title: "畫線") { [weak self] _ in self?.choose(.highlight) }
-    let note = UIAction(title: "寫備註") { [weak self] _ in self?.choose(.note) }
+    guard let kept = selection, builder.menu(for: .standardEdit) != nil else { return }
+    let highlight = UIAction(title: "畫線") { [weak self] _ in self?.choose(.highlight, kept: kept) }
+    let note = UIAction(title: "寫備註") { [weak self] _ in self?.choose(.note, kept: kept) }
     builder.insertSibling(UIMenu(options: .displayInline, children: [highlight, note]),
       beforeMenu: .standardEdit)
   }
