@@ -3,7 +3,7 @@ import Network
 
 // 測試自己開的小伺服器：書目可以在測試中途變多，不必另外開程式
 nonisolated final class FakeLibrary: @unchecked Sendable {
-    static let names = ["甲刊", "乙刊", "丙刊", "丁刊", "戊刊"]
+    static let names = ["甲刊", "乙刊", "丙刊", "丁刊", "戊刊", "書庫"]
     // 兩台模擬器會同時跑，埠號不能寫死
     var url: String { "http://localhost:\(listener.port!.rawValue)" }
     private let listener: NWListener
@@ -16,6 +16,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var code: Int?
     var brokenSound = false // 書帶聲音，但音檔抓不到
     var slowSound = 0 // 音檔抓得到，但每秒只給一塊，共這麼多塊
+    var moreBooks = 0 // 書那一頁多放幾本，封面牆才捲得動
     private var soundAsks = 0
     var soundRequests: Int { queue.sync { soundAsks } }
     static let book = "b0000000000000aa" // 三章的書，後兩章永遠抓不到
@@ -138,6 +139,7 @@ nonisolated final class FakeLibrary: @unchecked Sendable {
     private var sound: [String: Any] { ["id": "a0000000000000aa", "title": "霧中的書", "duration": 180, "cues": 0, "lang": "zh", "url": "/api/audio/a0000000000000aa.m4a?v=1", "vtt": "/api/vtt/a0000000000000aa", "cueMap": [Any](), "alignRate": 1] }
     private func items() -> [[String: Any]] {
         [(["progress": progress ?? NSNull(), "id": Self.book, "no": 90000, "kind": "epub", "title": "霧中的書", "author": "小林", "source": "書庫", "added": 1_700_000_000_000, "chapters": 3, "lang": "zh"] as [String: Any]).merging(brokenSound || slowSound > 0 ? ["audio": sound] : [:]) { $1 }]
+            + (0 ..< moreBooks).map { item(5, $0, new: false).merging(["kind": "epub", "title": "書\($0)", "source": $0 % 2 == 0 ? "書庫" : "書庫二"]) { $1 } }
             + (0 ..< extra).map { item(0, $0, new: true) } + counts.indices.flatMap { s in (0 ..< counts[s]).map { item(s, $0, new: false) } }
     }
     private func item(_ s: Int, _ k: Int, new: Bool) -> [String: Any] {

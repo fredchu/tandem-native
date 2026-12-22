@@ -46,7 +46,7 @@ extension SyncStatus {
         if let free, free < Space.tight, trouble.isEmpty { return "\(Device.name)空間快滿了，只剩 \(free.formatted(.byteCount(style: .file)))。新的文章可能存不進來" }
         if case .texts = phase {
             let auto = items.filter(\.autoText), done = auto.count { $0.text == .complete }
-            if done * 10 < auto.count * 9 { return "正在把書櫃搬進\(Device.name)\(done)／\(auto.count)" }
+            if done * 10 < auto.count * 9 { return "正在把書櫃搬進\(Device.name) \(done)／\(auto.count)" }
         }
         return trouble
     }

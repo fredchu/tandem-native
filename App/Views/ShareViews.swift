@@ -177,7 +177,7 @@ struct ShareSheet: View {
     }
     @ViewBuilder private var unsent: some View {
         let n = store.unsentMarks(itemID)
-        if n > 0 { Text("\(Device.this())還有\(n) 條畫線或備註的修改沒送出，送出之前對方看不到。").foregroundStyle(palette.ink2) }
+        if n > 0 { Text("\(Device.this())還有 \(n) 條畫線或備註的修改沒送出，送出之前對方看不到。").foregroundStyle(palette.ink2) }
     }
 
     private func change(_ share: ArticleShare, marks: Bool, notes: Bool) {
