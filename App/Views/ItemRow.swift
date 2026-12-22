@@ -108,7 +108,7 @@ private struct TapeTitle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
-            .navigationSubtitle(safe > 0 ? "" : subtitle)
+            .smallTitle(safe > 0 ? "" : subtitle)
             .toolbarTitleDisplayMode(safe > 0 ? .inline : .inlineLarge)
             .toolbar(removing: safe > 0 ? .title : nil)
             .toolbar {
@@ -124,7 +124,9 @@ private struct TapeTitle: ViewModifier {
                                 effect.offset(x: left - geometry.frame(in: .global).minX)
                             }
                     }
+                    #if !os(visionOS)
                     .sharedBackgroundVisibility(.hidden)
+                    #endif
                 }
             }
             .onGeometryChange(for: Double.self) { $0.safeAreaInsets.leading } action: { safe = $0 }
@@ -157,7 +159,7 @@ private struct UndoBar: View {
                 .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
                 .buttonStyle(.plain)
                 .padding(.horizontal, 6).padding(.vertical, 3)
-                .glassEffect(.regular.tint(palette.tape), in: .rect(cornerRadius: 25))
+                .floating(palette.tape, in: .rect(cornerRadius: 25))
                 .padding(.horizontal, 16).padding(.bottom, 12)
                 .accessibilityElement(children: .contain)
                 .transition(.opacity)
@@ -478,13 +480,13 @@ struct EmptyGroup: View {
                 Label("書櫃還是空的", systemImage: "books.vertical")
             } description: {
                 Text(why)
-            } actions: { Button("再試一次") { Task { await store.refresh() } }.buttonStyle(.glass).controlSize(.large) }
+            } actions: { Button("再試一次") { Task { await store.refresh() } }.softKey().controlSize(.large) }
         } else if let showAll {
             ContentUnavailableView {
                 Label("這一組還沒有存到手機的", systemImage: "iphone")
             } description: {
                 Text("現在只看手機裡的。")
-            } actions: { Button("看全部", action: showAll).buttonStyle(.glass).controlSize(.large) }
+            } actions: { Button("看全部", action: showAll).softKey().controlSize(.large) }
         } else {
             ContentUnavailableView(title, systemImage: "tray", description: Text(words))
         }

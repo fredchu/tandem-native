@@ -112,8 +112,10 @@ struct GroupPager: View {
             }
         }
         .ignoresSafeArea()
+        #if !os(visionOS)
         .gesture(HorizontalSwipe(direction: .left) { step(1) })
         .gesture(HorizontalSwipe(direction: .right) { step(-1) })
+        #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pager.fade")
     }
@@ -267,7 +269,7 @@ struct GroupStrip: View {
                 .onGeometryChange(for: Double.self) { $0.size.width } action: { button = $0 }
         }
         .clipShape(.capsule)
-        .glassEffect(.regular.tint(palette.tape.opacity(0.55)), in: .capsule)
+        .floating(palette.tape.opacity(0.55), in: .capsule)
         .padding(.horizontal, 16)
         .padding(.top, 4).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -301,6 +303,7 @@ struct GroupStrip: View {
     }
 }
 
+#if !os(visionOS)
 // 只認水平輕掃，跟清單的上下捲動並存
 private struct HorizontalSwipe: UIGestureRecognizerRepresentable {
     let direction: UISwipeGestureRecognizer.Direction
@@ -319,3 +322,4 @@ private struct HorizontalSwipe: UIGestureRecognizerRepresentable {
         func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool { true }
     }
 }
+#endif

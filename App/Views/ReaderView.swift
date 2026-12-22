@@ -159,7 +159,7 @@ private struct ReaderPage: View {
             }
         }
         .font(.subheadline.weight(.semibold)).foregroundStyle(palette.tapeInk)
-        .buttonStyle(.glassProminent).tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
+        .strongKey().tint(palette.tape) // 浮在白卡或深卡上都要看得清楚，所以用外框的底色
     }
 
     // 現在浮著哪一顆，給旁白講
@@ -224,7 +224,7 @@ private struct ReaderPage: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button("返回", systemImage: "chevron.left") { dismiss() }
-                    .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large).enlarges("返回", "chevron.left")
+                    .labelStyle(.iconOnly).softKey().controlSize(.large).enlarges("返回", "chevron.left")
                 VStack(alignment: .leading, spacing: 0) {
                     Text(CatNo.text(item?.no)).font(.numeral(16)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("reader.number")
                     if !note.isEmpty { Text(note).font(.caption2).lineLimit(2).minimumScaleFactor(0.8) }
@@ -256,7 +256,7 @@ private struct ReaderPage: View {
             tool("顯示設定", "textformat.size") { panel = .display }
         }
         .padding(.horizontal, 4)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .floating(touch: true, in: .capsule)
     }
     private func tool(_ name: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect) }
@@ -328,7 +328,7 @@ private struct ReaderPage: View {
                 }
             }
         }
-        .buttonStyle(.glass).controlSize(.large)
+        .softKey().controlSize(.large)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .foregroundStyle(palette.tapeInk).frame(maxWidth: .infinity).frame(height: Self.bottom)
         .overlay(alignment: .top) { if let session, session.isReady, showsSound { ProgressLine(value: session.overall) } }
@@ -527,16 +527,16 @@ private struct ReaderProblem: View {
     @ViewBuilder private var actions: some View {
         switch error {
         case .notOnDevice:
-            if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.buttonStyle(.glassProminent).foregroundStyle(.black) }
-            Button("再試一次", action: retry).buttonStyle(.glass)
+            if !promised, !full { Button("有網路時幫我存") { store.setPinned(id, true); promised = true }.strongKey().foregroundStyle(.black) }
+            Button("再試一次", action: retry).softKey()
         case .noSpace, .stuck:
-            Button("再試一次", action: retry).buttonStyle(.glassProminent).foregroundStyle(.black)
-            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+            Button("再試一次", action: retry).strongKey().foregroundStyle(.black)
+            Button("回書櫃") { dismiss() }.softKey()
         case .missing:
-            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+            Button("回書櫃") { dismiss() }.softKey()
         case .unreadable:
-            Button("重新抓一次", action: retry).buttonStyle(.glass)
-            Button("回書櫃") { dismiss() }.buttonStyle(.glass)
+            Button("重新抓一次", action: retry).softKey()
+            Button("回書櫃") { dismiss() }.softKey()
         }
     }
 

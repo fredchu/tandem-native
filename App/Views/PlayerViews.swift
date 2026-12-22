@@ -7,13 +7,20 @@ import TandemKit
 extension View {
     // 沒在播的時候整條不出現
     func miniPlayer(_ playback: Playback, in space: Namespace.ID) -> some View {
-        tabViewBottomAccessory(isEnabled: playback.itemID != nil && playback.reading == nil) { MiniPlayer(space: space) }
+        let shows = playback.itemID != nil && playback.reading == nil
+        #if os(visionOS)
+        return ornament(visibility: shows ? .visible : .hidden, attachmentAnchor: .scene(.bottom)) {
+            MiniPlayer(space: space).frame(width: 520, height: 68).clipShape(.capsule)
+        }
+        #else
+        return tabViewBottomAccessory(isEnabled: shows) { MiniPlayer(space: space) }
+        #endif
     }
 
     // 「減少動態效果」時改成淡入
     @ViewBuilder func grows(from id: Playback.Origin, in space: Namespace.ID, calm: Bool) -> some View {
         if !calm { navigationTransition(.zoom(sourceID: id, in: space)) }
-        else if #available(iOS 27.0, *) { navigationTransition(.crossFade) }
+        else if #available(iOS 27.0, visionOS 27.0, *) { navigationTransition(.crossFade) }
         else { self }
     }
 }
@@ -48,7 +55,12 @@ private struct MiniPlayer: View {
     let space: Namespace.ID
     @Environment(Playback.self) private var playback
     @Environment(LibraryStore.self) private var store
+    #if os(visionOS)
+    private let squeezed = false
+    #else
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    private var squeezed: Bool { placement == .inline }
+    #endif
     @Environment(\.palette) private var palette
     @Environment(\.openPlayer) private var openPlayer
     @Environment(\.dynamicTypeSize) private var size
@@ -66,7 +78,7 @@ private struct MiniPlayer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(["正在聽", item.title, playback.problem.map { Playback.brief($0, store.status.link) }].compactMap(\.self).joined(separator: "，")).accessibilityHint("打開播放畫面").accessibilityIdentifier("mini.open")
                 PlayPause().font(.title3).enlarges(playback.isPlaying ? "暫停" : "播放", playback.isPlaying ? "pause.fill" : "play.fill")
-                if placement != .inline {
+                if !squeezed {
                     Button("快轉 30 秒", systemImage: "goforward.30") { playback.skip(30) }.font(.title3).enlarges("快轉 30 秒", "goforward.30")
                 }
             }
@@ -168,7 +180,7 @@ struct NowPlaying: View {
                     header(item).padding(.horizontal, 24).padding(.top, 10)
                 }
                 .dynamicTypeSize(...keyLimit)
-                .contentShape(.rect).gesture(PullDown { dismiss() })
+                .contentShape(.rect).pullsDown { dismiss() }
                 Group {
                     if playback.cues.isEmpty { BigReels() } else { Sentences() }
                 }
@@ -179,7 +191,7 @@ struct NowPlaying: View {
                     extras.dynamicTypeSize(...(wide ? .xxxLarge : keyLimit)).padding(.horizontal, wide ? 8 : 24).padding(.vertical, wide ? 4 : size.isAccessibilitySize ? 6 : 16)
                 }
                 .dynamicTypeSize(...keyLimit)
-                .contentShape(.rect).gesture(PullDown { dismiss() })
+                .contentShape(.rect).pullsDown { dismiss() }
             }
             .overlay(alignment: .top) { if wide { handle.allowsHitTesting(false) } }
             .dynamicTypeSize(...DynamicTypeSize.accessibility3) // 播放鍵與時間永遠要留在畫面上
@@ -229,7 +241,7 @@ struct NowPlaying: View {
             } label: {
                 Image(systemName: "ellipsis").font(.title3).foregroundStyle(palette.tapeInk).frame(width: 44, height: 44).contentShape(.circle)
             }
-            .glassEffect(.regular.interactive(), in: .circle)
+            .floating(touch: true, in: .circle)
             .accessibilityLabel("更多")
         }
     }
@@ -255,10 +267,14 @@ struct NowPlaying: View {
                 if let w = playback.sleepWords(at: max(now, .now)) { Text(w).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(wide ? 0.6 : 1) }
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityLabel("睡眠定時").accessibilityValue(playback.sleepWords(at: max(now, .now)) ?? "關")
+        #if !os(visionOS)
         // 系統的按鍵圖示會撐滿整格，所以圖示自己放，透明的系統按鍵蓋在上面接手指
         let route = Image(systemName: "airplay.audio").accessibilityHidden(true)
             .frame(maxWidth: .infinity, minHeight: 44)
             .overlay { RoutePicker().accessibilityLabel("輸出裝置") }
+        #else
+        let route = EmptyView() // 聲音從哪裡出來由系統管
+        #endif
         let list = Button { showsChapters = true } label: {
             Image(systemName: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityLabel("章節")
@@ -336,7 +352,7 @@ private struct Sentences: View {
             if !follows {
                 Button(size.isAccessibilitySize ? "回去" : "回到正在唸的地方", systemImage: "arrow.uturn.backward") { follows = true }
                     .accessibilityLabel("回到正在唸的地方")
-                    .font(.subheadline.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 8)
+                    .font(.subheadline.weight(.semibold)).softKey().padding(.bottom, 8)
             }
         }
     }
@@ -388,7 +404,7 @@ private struct TimeBar: View {
                     .accessibilityElement(children: .combine)
             } else if let p = playback.returnPoint {
                 Button("回到剛才的位置 \(Playback.clock(p))", systemImage: "arrow.uturn.backward") { playback.goBack() }
-                    .font(.footnote.weight(.semibold)).buttonStyle(.glass).padding(.bottom, 6)
+                    .font(.footnote.weight(.semibold)).softKey().padding(.bottom, 6)
             }
             HStack(spacing: 10) {
                 Reel(fill: playback.fraction, size: 26)
@@ -458,6 +474,7 @@ private struct PressStart: ButtonStyle {
     }
 }
 
+#if !os(visionOS)
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
@@ -466,6 +483,7 @@ private struct RoutePicker: UIViewRepresentable {
     }
     func updateUIView(_: AVRoutePickerView, context: Context) {}
 }
+#endif
 
 private struct ChapterList: View {
     @Environment(Playback.self) private var playback
@@ -553,6 +571,7 @@ struct RowPlay: View {
     }
 }
 
+#if !os(visionOS)
 // 系統往下拉收起的手勢，開頭手指跳太大一格時會整個放掉，畫面不動（iOS 26.3 實測）。
 // 放手時畫面還在原位就自己收起；系統有接手就不管。時間軸與句子清單自己要滑，不加
 private struct PullDown: UIGestureRecognizerRepresentable {
@@ -574,5 +593,16 @@ private struct PullDown: UIGestureRecognizerRepresentable {
         if pan.state == .began { context.coordinator.start = top }
         let move = pan.translation(in: nil)
         if pan.state == .ended, abs(top - context.coordinator.start) < 1, move.y > 100, move.y > 2 * abs(move.x), pan.velocity(in: nil).y >= 0 { close() }
+    }
+}
+#endif
+
+private extension View {
+    @ViewBuilder func pullsDown(_ close: @escaping () -> Void) -> some View {
+        #if os(visionOS)
+        self
+        #else
+        gesture(PullDown(close: close))
+        #endif
     }
 }

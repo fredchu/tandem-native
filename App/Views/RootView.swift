@@ -17,12 +17,14 @@ struct RootView: View {
     @State private var testAlert = CommandLine.arguments.contains("-testAlert")
     #endif
 
+    #if !os(visionOS)
     private var shrink: TabBarMinimizeBehavior {
         #if DEBUG
         if CommandLine.arguments.contains("-wideBar") { return .never } // 量分頁列展開時的對比
         #endif
         return .onScrollDown
     }
+    #endif
 
     var body: some View {
         TabView(selection: $tab) {
@@ -32,9 +34,11 @@ struct RootView: View {
             Tab("聽", systemImage: "headphones", value: .listen) { ShelfView(shelf: .listen, title: "聽").environment(\.isShownTab, tab == .listen) }
             Tab(value: .search, role: .search) { SearchView().environment(\.isShownTab, tab == .search) }
         }
+        #if !os(visionOS)
         .tabBarMinimizeBehavior(shrink)
         // 白書卡捲到分頁列後面時，系統會把玻璃翻成白色，選中的圖示就看不見。用系統的清楚邊緣，底下保持深色
         .scrollEdgeEffectStyle(.hard, for: .bottom)
+        #endif
         .tint(palette.tapeInk)
         .miniPlayer(playback, in: player)
         .modifier(PresentsShare())

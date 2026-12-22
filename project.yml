@@ -1,7 +1,7 @@
 name: TandemNative
 options:
   developmentLanguage: zh-Hant
-  deploymentTarget: { iOS: "26.1" }
+  deploymentTarget: { iOS: "26.1", visionOS: "26.0" }
 packages:
   TandemKit: { path: Packages/TandemKit }
 configFiles: { Debug: Config/Base.xcconfig, Release: Config/Base.xcconfig }
@@ -15,13 +15,14 @@ settings:
 targets:
   TandemNative:
     type: application
-    platform: iOS
+    platform: auto
+    supportedDestinations: [iOS, visionOS]
     sources: [App]
     dependencies: [{ package: TandemKit }]
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,7"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: 並讀 N
@@ -29,13 +30,15 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
   AppTests:
     type: bundle.unit-test
-    platform: iOS
+    platform: auto
+    supportedDestinations: [iOS, visionOS]
     sources: [AppTests]
     dependencies: [{ target: TandemNative }]
     settings: { base: { GENERATE_INFOPLIST_FILE: YES } }
   AppUITests:
     type: bundle.ui-testing
-    platform: iOS
+    platform: auto
+    supportedDestinations: [iOS, visionOS]
     sources: [{ path: AppUITests, excludes: ["*.sh", "*.mjs"] }]
     dependencies: [{ target: TandemNative }]
     settings: { base: { GENERATE_INFOPLIST_FILE: YES } }
